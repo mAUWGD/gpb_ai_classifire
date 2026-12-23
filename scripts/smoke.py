@@ -36,11 +36,18 @@ def check_case(client: httpx.Client, label: str, text: str, expected: str) -> No
     result = wait_for_result(client, first["request_id"])
     if result["decision"] != expected:
         raise RuntimeError(f"{label}: expected {expected}, received {result['decision']}.")
-    sources = (result.get("reply") or {}).get("sources", [])
-    if expected == "auto" and not sources:
-        raise RuntimeError("The FAQ answer has no verified source.")
-    if expected in {"l2", "escalated"} and (not result["ticket_id"] or sources):
-        raise RuntimeError(f"{label}: missing human-review ticket or unexpected auto-reply.")
+    reply = result.get("reply") or {}
+    if set(reply) != {"text"} or not reply["text"]:
+        raise RuntimeError("The client reply must contain only the answer text.")
+    if expected == "auto":
+        thread = client.get(f"/v1/conversations/{first['conversation_id']}").raise_for_status().json()
+        if not any(message["author"] == "agent" and message["text"] == reply["text"]
+                   for message in thread["messages"]):
+            raise RuntimeError("The chat history did not preserve the FAQ answer.")
+        if any("sources" in message for message in thread["messages"]):
+            raise RuntimeError("Client chat history contains internal sources.")
+    if expected in {"l2", "escalated"} and not result["ticket_id"]:
+        raise RuntimeError(f"{label}: missing human-review ticket.")
     if label == "fraud" and result.get("escalation_reason") != "suspected_fraud":
         raise RuntimeError("The worker did not preserve the fraud escalation reason.")
     print(f"{label}: {expected}")

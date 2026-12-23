@@ -276,7 +276,6 @@ def _execute(
 
     ticket_id = None
     ticket_reused = False
-    sources: list[str] = []
     escalation_reason = None
 
     if decision.branch in ("l2", "escalated"):
@@ -292,7 +291,6 @@ def _execute(
         event_type = "clarify_sent"
     else:  # auto
         text_out = resp.reply.text
-        sources = list(resp.reply.sources)
         conv_status = "open"
         event_type = "auto_resolved"
 
@@ -325,7 +323,7 @@ def _execute(
             "complexity": resp.complexity,
             "priority": resp.priority,
         } if resp else None,
-        "reply": {"text": text_out, "sources": sources},
+        "reply": {"text": text_out},
         "ticket_id": ticket_id,
         "clarify_question": text_out if decision.branch == "clarify" else None,
         "escalation_reason": escalation_reason,

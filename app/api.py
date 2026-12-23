@@ -59,18 +59,13 @@ def get_request(
     req = db.get(Request, request_id)
     if req is None or req.client_id != client_id:
         raise ApiError(404, "not_found", "Запрос не найден")
-    r = req.result or {}
-    return RequestStatusOut(
-        request_id=req.request_id,
-        conversation_id=req.conversation_id,
-        status=req.status,
-        decision=req.decision,
-        classification=r.get("classification"),
-        reply=r.get("reply"),
-        ticket_id=r.get("ticket_id"),
-        clarify_question=r.get("clarify_question"),
-        escalation_reason=r.get("escalation_reason"),
-    )
+    return RequestStatusOut.model_validate({
+        **(req.result or {}),
+        "request_id": req.request_id,
+        "conversation_id": req.conversation_id,
+        "status": req.status,
+        "decision": req.decision,
+    })
 
 
 @router.post("/requests/{request_id}/feedback", status_code=201)

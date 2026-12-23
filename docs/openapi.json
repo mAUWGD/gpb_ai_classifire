@@ -1808,6 +1808,19 @@
         "type": "object",
         "title": "ClientPatchIn"
       },
+      "ClientReply": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "ClientReply"
+      },
       "FeedbackIn": {
         "properties": {
           "helpful": {
@@ -1977,14 +1990,12 @@
           "reply": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/ClientReply"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Reply"
+            ]
           },
           "ticket_id": {
             "anyOf": [

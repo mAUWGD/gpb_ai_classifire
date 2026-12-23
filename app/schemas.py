@@ -43,16 +43,23 @@ class Accepted(BaseModel):
     status: str
 
 
-class RequestStatusOut(BaseModel):
+class ClientReply(BaseModel):
+    text: str
+
+
+class ClientRequestResult(BaseModel):
+    classification: dict | None = None
+    reply: ClientReply | None = None
+    ticket_id: str | None = None
+    clarify_question: str | None = None
+    escalation_reason: str | None = None
+
+
+class RequestStatusOut(ClientRequestResult):
     request_id: str
     conversation_id: str
     status: str
     decision: str | None = None
-    classification: dict | None = None
-    reply: dict | None = None
-    ticket_id: str | None = None
-    clarify_question: str | None = None
-    escalation_reason: str | None = None
 
 
 class ReplyIn(BaseModel):

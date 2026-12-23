@@ -7,7 +7,8 @@
 ## 1. Как проверить своего агента
 
 ```
-python scripts/validate_agent.py --url http://localhost:8002
+docker compose cp scripts/validate_agent.py api:/app/validate_agent.py
+docker compose exec api python /app/validate_agent.py --url http://agent:8002
 ```
 
 Скрипт проверяет ответ по схеме и показывает ветку политики для каждого из десяти сценариев. Нарушение контракта даёт код возврата 1. В Compose агент получает классификацию и маршрут от внутреннего сервиса `routing` из `backend/routing`.

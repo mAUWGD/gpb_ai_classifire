@@ -50,7 +50,7 @@ interface RequestStatus {
   request_id: string; conversation_id: string; status: Status;
   decision: Decision | null;
   classification: { category: string; subcategory: string; complexity: string; priority: Priority } | null;
-  reply: { text: string; sources: string[] } | null;   // sources клиенту не показывать
+  reply: { text: string } | null;
   ticket_id: string | null;
   clarify_question: string | null;
   escalation_reason: string | null;                     // служебное, клиенту не показывать
@@ -80,7 +80,7 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 
 Сервер присылает:
 - `message.created`: `conversation_id`, `message_id`, `request_id`, `author`. Текст сообщения берите из снимка или `GET /v1/conversations/{id}`.
-- `request.updated`: `conversation_id`, `request_id`, `status`, `decision`, `result`. Поле `result` то же, что `reply`, `classification`, `ticket_id` и т.д. в статусе запроса, оно приходит всегда полным.
+- `request.updated`: `conversation_id`, `request_id`, `status`, `decision`, `result` с клиентскими полями статуса запроса. В `result.reply` приходит только текст.
 - `error` с `code`: `validation_error`, `not_found`, `unknown_type`, `payload_too_large` (сообщение больше 4096 символов), `too_many_subscriptions` (больше 20 тредов на соединение).
 
 Правила: отбрасывайте дубли по `message_id`; при разрыве переподключайтесь и снова отправляйте `subscribe` (снимок восполнит пропущенное); медленный клиент, не принимающий данные 2 секунды, отключается сервером; опрос остаётся запасным путём.
@@ -123,7 +123,6 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 
 ## 10. Чего фронт не делает
 
-- Не показывает клиенту `escalation_reason`, `sources`, трейс.
 - Не принимает решений за бэкенд (можно ли автоответ, в какую очередь).
 - Не хранит состояние обращения у себя, источник правды бэкенд.
 - Не отправляет `client_id` в теле запроса.
@@ -140,7 +139,7 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 
 - Единый формат ошибок теперь и для неизвестных путей (`404`, `405`) и внутренних сбоев (`500`).
 - Повторный ключ идемпотентности с другим текстом даёт `409` (`idempotency_mismatch`).
-- События WebSocket больше не обрываются на длинных ответах, `request.updated` всегда содержит полный `result`.
+- `request.updated` содержит клиентский результат обработки, включая текст ответа.
 - Добавлены лимиты WebSocket: 4096 символов в сообщении, 20 подписок, отключение медленных клиентов.
 - Повторные сообщения клиента не создают второй тикет в том же обращении.
 - Метаданные вложений сохраняются и передаются агенту.

@@ -32,7 +32,7 @@ async def main() -> None:
             check("снимок треда получен", snap["type"] == "snapshot" and snap["conversation_id"] == conv)
 
             second = await http.post(f"/v1/conversations/{conv}/messages",
-                                     json={"channel": "web_chat", "text": "А где сама карта?"},
+                                     json={"channel": "web_chat", "text": "Как заказать выписку по счёту?"},
                                      headers={"Idempotency-Key": f"ws-second-{os.getpid()}"})
             req_id = second.json()["request_id"]
 
@@ -47,6 +47,15 @@ async def main() -> None:
             check("событие message.created пришло", any(e["request_id"] == req_id for e in seen.get("message.created", [])))
             check("request.updated со статусом done", seen["request.updated"]["status"] == "done")
             check("событие не содержит client_id", "client_id" not in seen["request.updated"])
+            check("автоответ в событии содержит только текст",
+                  seen["request.updated"]["decision"] == "auto"
+                  and set(seen["request.updated"]["result"]["reply"]) == {"text"})
+            await ws.send(json.dumps({"type": "subscribe", "conversation_id": conv}))
+            snapshot = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            check("автоответ в снимке содержит только текст",
+                  snapshot["type"] == "snapshot"
+                  and any(item["request_id"] == req_id and set(item["result"]["reply"]) == {"text"}
+                          for item in snapshot["requests"]))
 
         try:
             async with websockets.connect(WS) as ws:

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from .config import DATABASE_URL
 from .db import SessionLocal
 from .models import Conversation, Message, Request
+from .schemas import ClientRequestResult
 
 CHANNEL = "conversation_events"
 NOTIFY_LIMIT_BYTES = 7500  # лимит pg_notify 8000 байт, оставляем запас
@@ -33,10 +34,14 @@ def _public(event: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in event.items() if k != "client_id"}
 
 
+def _client_result(result: dict[str, Any] | None) -> dict[str, Any]:
+    return ClientRequestResult.model_validate(result or {}).model_dump(exclude_unset=True)
+
+
 def load_request_result(request_id: str) -> dict[str, Any] | None:
     with SessionLocal() as db:
         req = db.get(Request, request_id)
-        return (req.result or {}) if req else None
+        return _client_result(req.result) if req else None
 
 
 class Hub:
@@ -140,7 +145,7 @@ def load_snapshot(client_id: str, conversation_id: str) -> dict[str, Any] | None
                     "request_id": r.request_id,
                     "status": r.status,
                     "decision": r.decision,
-                    "result": r.result or {},
+                    "result": _client_result(r.result),
                 }
                 for r in reqs
             ],
