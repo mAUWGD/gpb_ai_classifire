@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.env.*
+!.env.example
+bank_support_dataset.csv
+bank_support_dataset.jsonl
+/routing/benchmarks/
+/routing/reports/
+/routing/models/*
+!/routing/models/knowledge_matcher.joblib
+!/routing/models/operation_intent.pkl
+/agent/synthetic_bank.py
+/db/admin/synthetic_bank_reader.sql
+/tests/test_synthetic_bank.py

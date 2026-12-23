@@ -1,0 +1,5 @@
+{"request_id": "S-001", "channel": "web_chat", "client_id": "CLI-237683", "text": "Какой статус у моей карты?", "label_source": null}
+{"request_id": "S-002", "channel": "web_chat", "client_id": "CLI-000001", "text": "Меня пытаются обмануть, списали деньги мошенники", "label_source": null}
+{"request_id": "S-003", "channel": "app_chat", "client_id": "CLI-237683", "text": "Верните комиссию, смените тариф и объясните, почему нет кэшбэка", "label_source": null}
+{"request_id": "S-004", "channel": "email", "client_id": "CLI-000002", "text": "Какие сейчас ставки по вкладам?", "label_source": null}
+{"request_id": "S-005", "channel": "web_form", "client_id": "CLI-000001", "text": "Не понимаю, что вы имеете в виду", "label_source": null}

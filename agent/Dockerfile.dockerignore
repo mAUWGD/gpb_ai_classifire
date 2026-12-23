@@ -1,0 +1,11 @@
+**
+!agent/
+!agent/*.py
+!app/
+!app/pipeline/
+!app/pipeline/contract.py
+!routing/
+!routing/*.py
+!routing/requirements.txt
+routing/test_*.py
+agent/synthetic_bank.py

@@ -1,0 +1,255 @@
+{
+  "$defs": {
+    "Reply": {
+      "properties": {
+        "text": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "grounding": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Grounding",
+          "type": "number"
+        }
+      },
+      "required": [
+        "text",
+        "grounding"
+      ],
+      "title": "Reply",
+      "type": "object"
+    },
+    "RoutingAdvice": {
+      "properties": {
+        "first_queue": {
+          "enum": [
+            "L1",
+            "L2",
+            "HITL"
+          ],
+          "title": "First Queue",
+          "type": "string"
+        },
+        "reason": {
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Reason",
+          "type": "string"
+        },
+        "requires_hitl_review": {
+          "default": false,
+          "title": "Requires Hitl Review",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "first_queue",
+        "reason"
+      ],
+      "title": "RoutingAdvice",
+      "type": "object"
+    },
+    "Usage": {
+      "properties": {
+        "tokens_in": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens In",
+          "type": "integer"
+        },
+        "tokens_out": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Tokens Out",
+          "type": "integer"
+        },
+        "cost_usd": {
+          "default": 0,
+          "minimum": 0.0,
+          "title": "Cost Usd",
+          "type": "number"
+        }
+      },
+      "title": "Usage",
+      "type": "object"
+    },
+    "Versions": {
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "prompt": {
+          "title": "Prompt",
+          "type": "string"
+        },
+        "taxonomy": {
+          "title": "Taxonomy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "prompt",
+        "taxonomy"
+      ],
+      "title": "Versions",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "category": {
+      "title": "Category",
+      "type": "string"
+    },
+    "subcategory": {
+      "title": "Subcategory",
+      "type": "string"
+    },
+    "complexity": {
+      "enum": [
+        "simple",
+        "complex",
+        "escalation"
+      ],
+      "title": "Complexity",
+      "type": "string"
+    },
+    "priority": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "critical"
+      ],
+      "title": "Priority",
+      "type": "string"
+    },
+    "intents": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "minItems": 1,
+      "title": "Intents",
+      "type": "array"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "tone": {
+      "enum": [
+        "neutral",
+        "positive",
+        "negative"
+      ],
+      "title": "Tone",
+      "type": "string"
+    },
+    "language": {
+      "default": "ru",
+      "title": "Language",
+      "type": "string"
+    },
+    "safety_flags": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Safety Flags",
+      "type": "array"
+    },
+    "entities": {
+      "title": "Entities",
+      "type": "object"
+    },
+    "summary": {
+      "default": "",
+      "maxLength": 1000,
+      "title": "Summary",
+      "type": "string"
+    },
+    "reply": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Reply"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "operator_draft": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Reply"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "needs_clarification": {
+      "default": false,
+      "title": "Needs Clarification",
+      "type": "boolean"
+    },
+    "clarify_question": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Clarify Question"
+    },
+    "usage": {
+      "$ref": "#/$defs/Usage"
+    },
+    "versions": {
+      "$ref": "#/$defs/Versions"
+    },
+    "routing": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RoutingAdvice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "category",
+    "subcategory",
+    "complexity",
+    "priority",
+    "intents",
+    "confidence",
+    "tone",
+    "versions"
+  ],
+  "title": "AgentResponse",
+  "type": "object"
+}

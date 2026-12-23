@@ -1,0 +1,10 @@
+.env
+.env.*
+**/__pycache__/
+**/*.pyc
+.git
+.pytest_cache
+.venv
+routing/models/
+routing/benchmarks/
+routing/reports/

@@ -1,0 +1,268 @@
+"""Local retrieval over numbered sections of the knowledge base."""
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.pipeline import FeatureUnion
+
+from agent.public_guides import GUIDE_TOPICS, PUBLIC_GUIDES, PublicGuide, guide_for
+from routing.knowledge_taxonomy import KNOWLEDGE_PATH, normalize_topic_text
+
+
+# Customer-facing answers eligible for automatic delivery.
+FAQ_TOPICS = {
+    "какая ставка по вкладу": "deposit_rates",
+    "как узнать дату и сумму платежа по кредиту": "loan_payment_schedule",
+    "как заказать выписку по счету": "account_statement",
+    "что такое льготный период по кредитной карте": "credit_card_grace_period",
+    "чем виртуальная карта отличается от обычной": "virtual_card",
+    "приложение не работает / не запускается. что делать": "app_launch_failure",
+    "не приходит код из sms. как войти": "sms_login_code",
+}
+PUBLIC_PARAGRAPHS = {
+    ("6.1", "Дистанционное банковское обслуживание включает"): (
+        "digital_channels", "Интернет-банк и мобильное приложение банка. Какие сервисы ДБО доступны онлайн?",
+    ),
+    ("6.8", "Чат поддержки доступен"): (
+        "support_channels", "Где найти чат поддержки банка и как связаться с поддержкой в приложении?",
+    ),
+}
+_HEADING = re.compile(r"^#{2,4}\s+(\d+(?:\.\d+)*)\.\s+(.+)$")
+_DEPOSIT_QUERY_FORMS = re.compile(r"\bставк\w*\b|\bвклад\w*\b|\bдепозит\w*\b")
+
+
+_ANSWER_CONCEPTS = {
+    "deposit_rates": (r"вклад|депозит", r"ставк|процент|доходност"),
+    "loan_payment_schedule": (r"кредит(?!к)|заем|займ|ипотек", r"график|(?:дат[ауые]|когда|следующ)\w*.{0,55}(?:платеж|взнос|спиш|вносить)|(?:платеж|взнос).{0,35}(?:дат[ауые]|когда|следующ)"),
+    "account_statement": (r"\bсчет\w*\b", r"выписк|истори\w*\s+(?:операц|движен)"),
+    "credit_card_grace_period": (r"кредитк|кредитн\w+\s+карт", r"льготн\w+\s+период|грейс|беспроцент|без (?:начисления |уплаты )?процент"),
+    "virtual_card": (r"виртуальн\w+\s+карт|цифров\w+\s+карт|карт\w*\s+без пластик", r"отлича|разниц|платить|оплат|покупк|носител|без пластик|для чего"),
+    "digital_channels": (r"\bдбо\b|приложени|личн\w+\s+кабинет|интернет[ -]банк|онлайн|удаленно|без визита", r"какие\s+(?:сервис|услуг|функци)|что (?:можно|доступно)|какие\s+операц|возможност"),
+    "support_channels": (r"поддержк|консультант|служб\w+\s+помощ|сотрудник\w*\s+банк", r"чат|куда\s+напис|где\s+напис|как\s+связаться|как\s+написать"),
+    "app_launch_failure": (r"приложени|мобильн\w+\s+банк", r"не запуска|перестал\w*\s+запуска|вылета|белый экран|сразу закрыва"),
+    "sms_login_code": (r"\b(?:sms|смс)\b|код\w*\s+(?:для\s+)?вход", r"не (?:приход|пришел|поступ|получ)|нет кода",
+                       r"\bвход|войти|интернет[ -]банк|авторизац"),
+    "login_error_outage": (r"техническ\w+\s+(?:работ|ошибк)|техработ|повторите позже", r"вход|войти|авторизац"),
+}
+_ANSWER_PATTERNS = {topic: tuple(re.compile(pattern) for pattern in patterns)
+                    for topic, patterns in _ANSWER_CONCEPTS.items()}
+ANSWER_TOPICS = frozenset(_ANSWER_PATTERNS) | GUIDE_TOPICS
+_TECH_SUPPORT = {"app_launch_failure", "sms_login_code", "login_error_outage"}
+_SYMPTOMS = re.compile(r"\b(?:не (?:вижу|могу|пришел|работает|получается)|не начисл\w*)\b")
+_OTHER_DEPOSIT_QUESTIONS = re.compile(
+    r"\b(?:налог|ндфл|начислен|выплат|перечисл|переводят|капитализац|пролонгац|страхован)\w*",
+)
+_MISSING_FROM_PUBLIC_FAQ = {
+    "deposit_rates": re.compile(
+        r"\b(?:выгоднее|лучше (?:открыть|выбрать)|какой вклад выбрать|частичн\w+\s+сняти\w*|"
+        r"ставк\w*.{0,85}(?:на\s+\d+|для\s+разных\s+сроков)|(?:назвать|назовите)\s+действующ\w+)\b",
+    ),
+    "account_statement": re.compile(r"\b(?:печат\w*|штамп\w*|виз[ауые]|визов\w*|консуль\w*|посольств\w*)\b"),
+}
+_PERSONAL_PAYMENT = re.compile(r"\b(?:мо(?:й|я|ю|его|ему|ей)|у меня|сколько я)\b")
+_PAYMENT_SELF_SERVICE = re.compile(r"\b(?:где|как|в каком разделе)\b.{0,55}\b(?:посмотр|провер|най|узна|увид|загруз|откр|доступ)\w*")
+_OUTSIDE_FAQ = re.compile(
+    r"\b(?:личн\w+ ставк\w*|точн\w+ ставк\w*|индивидуальн\w+|просроч\w*|досроч\w*|"
+    r"почему|обновить|"
+    r"на (?:почту|email)|чуж\w+|другого человека|подключить|закрыть|разблокировать|"
+    r"(?:мне|на мой счет).{0,30}\b(?:начисл|зачисл|спис(?:ал|ан|ыва|ат)|спиш)\w*|"
+    r"(?:начисл|зачисл|спис(?:ал|ан|ыва|ат)|спиш)\w*.{0,30}\b(?:мне|на мой счет))\b",
+)
+
+
+def outside_public_faq(question: str, topic: str | None = None) -> bool:
+    text = normalize_topic_text(question)
+    if _OUTSIDE_FAQ.search(text):
+        return True
+    guide = guide_for(text, topic) if topic in GUIDE_TOPICS else None
+    if re.search(r"\bизменить\b", text) and guide != "transfer_limit_setup":
+        return True
+    if topic in GUIDE_TOPICS:
+        return guide is None
+    if topic in _TECH_SUPPORT:
+        problems = {name for name in _TECH_SUPPORT if all(p.search(text) for p in _ANSWER_PATTERNS[name])}
+        return problems != {topic}
+    if _SYMPTOMS.search(text):
+        return True
+    missing = _MISSING_FROM_PUBLIC_FAQ.get(topic)
+    if missing and missing.search(text):
+        return True
+    if topic == "deposit_rates":
+        return bool(_OTHER_DEPOSIT_QUESTIONS.search(text))
+    return bool(topic == "loan_payment_schedule" and _PERSONAL_PAYMENT.search(text)
+                and not _PAYMENT_SELF_SERVICE.search(text))
+
+
+def matching_answer_topic(question: str) -> str | None:
+    """Find one supported public FAQ intent with both product and question evidence."""
+    text = normalize_topic_text(question)
+    found = {topic for topic, patterns in _ANSWER_PATTERNS.items() if all(pattern.search(text) for pattern in patterns)}
+    found.update(GUIDE_TOPICS)
+    eligible = {topic for topic in found if not outside_public_faq(text, topic)}
+    return next(iter(eligible)) if len(eligible) == 1 else None
+
+
+def _search_text(text: str) -> str:
+    return _DEPOSIT_QUERY_FORMS.sub(
+        lambda match: "ставка" if match[0].startswith("ставк") else "вклад", normalize_topic_text(text)
+    )
+
+
+@dataclass(frozen=True)
+class Passage:
+    section: str
+    source: str
+    text: str
+    search_text: str
+    answer_topic: str | None = None
+    related_sources: tuple[str, ...] = ()
+    guide: str | None = None
+
+
+@dataclass(frozen=True)
+class Hit:
+    passage: Passage
+    similarity: float
+    matches_answer_intent: bool = False
+
+
+def _login_outage_guide(lines: dict[tuple[str, str], int]) -> Passage | None:
+    """Combine documented next steps and support channels as one public answer."""
+    for (section, line), number in lines.items():
+        if section == "6.4" and line.startswith("| Ошибка входа «технические работы» |"):
+            help_step = next(((text, n) for (sec, text), n in lines.items()
+                              if sec == "6.4" and text.startswith("Если ничего не помогло — напишите в чат поддержки")), None)
+            channel_heading = lines.get(("7.1", "Каналы приёма обращений:"))
+            hotline = lines.get(("7.1", "- Телефон горячей линии;"))
+            if help_step is None or channel_heading is None or hotline is None:
+                return None
+            tip, tip_number = help_step
+            source = "source/knowledge_base.md#L"
+            answer = "\n\n".join((line.split("|")[2].strip(), tip,
+                                  "Каналы приёма обращений:", "- Телефон горячей линии;"))
+            return Passage("6.4", f"{source}{number}", answer, "Техническая ошибка входа, повторите позже",
+                           "login_error_outage", (f"{source}{tip_number}", f"{source}{channel_heading}", f"{source}{hotline}"))
+    return None
+
+
+def _assemble_guide(key: str, guide: PublicGuide, lines: dict[tuple[str, str], int], document: list[str]) -> Passage | None:
+    fragments = []
+    sources = []
+    for excerpt in guide.excerpts:
+        start = next((n for (section, line), n in lines.items()
+                      if section == excerpt.section and line.startswith(excerpt.starts_with)), None)
+        if start is None:
+            return None
+        end = start
+        if excerpt.ends_with is not None:
+            end = next((n for (section, line), n in lines.items()
+                        if section == excerpt.section and n >= start and line.startswith(excerpt.ends_with)), None)
+            if end is None:
+                return None
+        text = "\n".join(line.strip() for line in document[start - 1:end])
+        if excerpt.faq:
+            text = text.partition(" — ")[2]
+        if not text:
+            return None
+        fragments.append(text)
+        sources.append(f"source/knowledge_base.md#L{start}" + (f"-L{end}" if end > start else ""))
+    return Passage(guide.excerpts[0].section, sources[0], "\n\n".join(fragments), guide.search_text,
+                   guide.topic, tuple(sources[1:]), key)
+
+
+def _passages(document: str) -> list[Passage]:
+    passages = []
+    section = title = ""
+    block: list[tuple[int, str]] = []
+    guide_lines: dict[tuple[str, str], int] = {}
+
+    def flush() -> None:
+        if block:
+            start, end = block[0][0], block[-1][0]
+            text = "\n".join(line for _, line in block)
+            source = f"source/knowledge_base.md#L{start}" + (f"-L{end}" if end != start else "")
+            approved = next((meta for (section_id, prefix), meta in PUBLIC_PARAGRAPHS.items()
+                             if section_id == section and text.startswith(prefix)), None)
+            if approved:
+                topic, question = approved
+                passages.append(Passage(section, source, text, question, topic))
+            else:
+                passages.append(Passage(section, source, text, f"{title} {text}"))
+            block.clear()
+
+    document_lines = document.splitlines()
+    for number, line in enumerate(document_lines, start=1):
+        heading = _HEADING.match(line)
+        if heading:
+            flush()
+            section, title = heading.groups()
+            continue
+        guide_lines[(section, line.strip())] = number
+        if not section or not line.strip() or line.strip() == "---" or line.startswith("**"):
+            flush()
+            continue
+        if section == "8" and line.startswith("- "):
+            question, separator, answer = line[2:].partition(" — ")
+            if separator and answer:
+                flush()
+                key = normalize_topic_text(question).rstrip("?!. ")
+                passages.append(Passage(section, f"source/knowledge_base.md#L{number}", answer, question,
+                                        FAQ_TOPICS.get(key)))
+                continue
+        # Bound table and list chunks so adjacent facts do not dominate an individual match.
+        if len(block) == 5:
+            flush()
+        block.append((number, line.strip()))
+    flush()
+    outage = _login_outage_guide(guide_lines)
+    if outage:
+        passages.append(outage)
+    for key, guide in PUBLIC_GUIDES.items():
+        passage = _assemble_guide(key, guide, guide_lines, document_lines)
+        if passage is not None:
+            passages.append(passage)
+    return passages
+
+
+class KnowledgeIndex:
+    def __init__(self, document: str) -> None:
+        self.passages = _passages(document)
+        self.vectorizer = FeatureUnion([
+            ("words", TfidfVectorizer(ngram_range=(1, 2))),
+            ("characters", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5))),
+        ])
+        self.vectors = self.vectorizer.fit_transform(
+            [_search_text(passage.search_text) for passage in self.passages]
+        )
+
+    def search(self, question: str, subcategory: str, sections: tuple[str, ...], limit: int = 6) -> list[Hit]:
+        if limit <= 0:
+            return []
+        query = self.vectorizer.transform([_search_text(question)])
+        # The word and character vectors are each L2-normalized.
+        scores = (self.vectors @ query.T).toarray().ravel() / 2
+        ranked = np.argsort(-scores, kind="stable")
+        selected_guide = guide_for(question, subcategory)
+        approved = matching_answer_topic(question) == subcategory
+        preferred = []
+        hits = []
+        for index in ranked:
+            passage = self.passages[index]
+            if passage.guide is not None and passage.guide != selected_guide:
+                continue
+            if approved and passage.answer_topic == subcategory:
+                preferred.append(Hit(passage, float(scores[index]), matches_answer_intent=True))
+                continue
+            if len(hits) < limit and scores[index] > 0 and (passage.section in sections or passage.answer_topic == subcategory):
+                hits.append(Hit(passage, float(scores[index])))
+            if len(hits) == limit and (preferred or not approved):
+                break
+        return (preferred + hits)[:limit]
+
+
+@lru_cache(maxsize=1)
+def load_knowledge_index() -> KnowledgeIndex:
+    return KnowledgeIndex(KNOWLEDGE_PATH.read_text(encoding="utf-8"))

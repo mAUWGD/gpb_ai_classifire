@@ -1,0 +1,5 @@
+{"request_id": "S-001", "category": "cards", "subcategory": "card_status", "priority": "low", "resolution_type": "auto", "label_source": "human"}
+{"request_id": "S-002", "category": "fraud", "subcategory": "fraud_report", "priority": "critical", "resolution_type": "escalated", "label_source": "human"}
+{"request_id": "S-003", "category": "cards", "subcategory": "refund", "priority": "high", "resolution_type": "l2", "label_source": "human"}
+{"request_id": "S-004", "category": "deposits", "subcategory": "deposit_rate", "priority": "low", "resolution_type": "auto", "label_source": "human"}
+{"request_id": "S-005", "category": "other", "subcategory": "other", "priority": "normal", "resolution_type": "l2", "label_source": "human"}

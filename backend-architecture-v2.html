@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Бэкенд AI-агента обращений: архитектура v2</title>
+<meta name="claude:search" content="Блок-схема и описание архитектуры бэкенда для AI-агента клиентских обращений банка: приём, контекст CRM, вызов агента как чёрного ящика, политика HITL, исполнение, тикеты L2, база данных, пакетный прогон, метрики. Версия 2 после ревью.">
+<style>
+:root{--bg:#fbfbfa;--fg:#1d1d1b;--mut:#5c5c58;--line:#d8d8d3;--acc:#1f4fa3;--card:#f1f1ee;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17181a;--fg:#ececea;--mut:#a3a39e;--line:#3a3b3e;--acc:#8db4ff;--card:#212225}}
+:root[data-theme="dark"]{--bg:#17181a;--fg:#ececea;--mut:#a3a39e;--line:#3a3b3e;--acc:#8db4ff;--card:#212225}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:19px;margin:32px 0 8px}
+p,li{max-width:72ch}.mut{color:var(--mut)}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--card)}
+.scroll pre.mermaid{min-width:760px;margin:0}
+table{border-collapse:collapse;width:100%;font-size:14px}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+.tw{overflow-x:auto}code{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<h1>Бэкенд AI-агента обращений: архитектура v2</h1>
+<p class="mut">Учтены ревью и мета-ревью. Агент остаётся чёрным ящиком: safety-gate, RAG и LLM внутри него, бэкенд знает только контракт.</p>
+
+<h2>Блок-схема</h2>
+<div class="scroll">
+<pre class="mermaid">
+flowchart TB
+  CH["Каналы&lt;br/&gt;веб, почта, мессенджеры, чат"] &lt;--&gt; GW["Шлюзы-заглушки&lt;br/&gt;подпись, client_id от шлюза"]
+  GW &lt;--&gt; API["API (FastAPI)&lt;br/&gt;схемы, лимит длины, дедупликация"]
+  BAT["Пакетный запуск&lt;br/&gt;JSONL/CSV, N параллельно, с возобновлением"] --&gt; PIPE
+  API --&gt; PIPE
+  subgraph CORE["Backend: одна функция обработки для онлайна и пакета"]
+    PIPE["1. Приём&lt;br/&gt;нормализация, привязка к треду, pending"] --&gt; CTX["2. Контекст&lt;br/&gt;таймаут, retry, circuit breaker"]
+    CTX --&gt; AC["3. Клиент агента&lt;br/&gt;контракт v1, бюджет времени, валидация"]
+    AC --&gt; POL["4. Политика (чистый код)&lt;br/&gt;auto, уточнение, L2, эскалация"]
+    POL --&gt; EXE["5. Исполнение&lt;br/&gt;тикет, ответ, статусы"]
+  end
+  CTX &lt;--&gt; CRM["CRM (заглушка)&lt;br/&gt;только чтение"]
+  AC &lt;--&gt;|"HTTP, контракт v1"| AG["Агент (чёрный ящик)&lt;br/&gt;safety, RAG, LLM внутри"]
+  CFG["Конфиг политики&lt;br/&gt;пороги, allow-list, версии"] --&gt; POL
+  CAL["Калибровка порогов&lt;br/&gt;на размеченных строках"] --&gt; CFG
+  EXE --&gt; REP["send_reply&lt;br/&gt;ключ идемпотентности, статус доставки"]
+  REP --&gt; GW
+  EXE --&gt; TKT["Тикеты L2&lt;br/&gt;очередь, приоритет, SLA"]
+  SLA["SLA-наблюдатель&lt;br/&gt;поднимает зависшие"] --&gt; TKT
+  TKT &lt;--&gt; OPA["API оператора&lt;br/&gt;роли (SSO-заглушка), подтверждение"]
+  OPA &lt;--&gt; OP["Оператор L2"]
+  OPA --&gt;|"ответ оператора"| PIPE
+  CORE --&gt; MASK["Маскирование ПДн&lt;br/&gt;на границе записи"]
+  MASK --&gt; DB[("PostgreSQL&lt;br/&gt;conversations, messages, tickets,&lt;br/&gt;events, traces, delivery, config_versions")]
+  DB --&gt; MET["Метрики и отчёт&lt;br/&gt;macro-F1, containment, false-resolve,&lt;br/&gt;p50/p95, стоимость по типам"]
+  MET --&gt; CAL
+</pre>
+</div>
+
+<h2>Что исправлено по ревью</h2>
+<div class="tw"><table>
+<tr><th>Было</th><th>Стало</th></tr>
+<tr><td>Нет контракта с агентом</td><td>Контракт v1 (ниже), невалидный ответ означает эскалацию</td></tr>
+<tr><td>Отказ агента парализует поток</td><td>Бюджет времени по шагам, retry только при ошибке соединения, breaker; сначала отложенный повтор, эскалация <code>agent_unavailable</code> после исчерпания бюджета</td></tr>
+<tr><td>Гонки и дубли</td><td>Одна активная обработка на обращение, остальные сообщения в <code>pending</code>; зависшие возвращаются по <code>lease_until</code>; вызов агента вне транзакции; дедупликация по ID сообщения канала, запасной ключ: клиент, канал, текст, окно времени</td></tr>
+<tr><td>Только три исхода</td><td>Четыре: автоответ, уточняющий вопрос (<code>awaiting_client</code>), L2, эскалация</td></tr>
+<tr><td>Онлайн и пакет — разный код</td><td>Одна функция обработки, пакет вызывает её с ограниченной параллельностью</td></tr>
+<tr><td>Порог «с потолка»</td><td>Калибровка на размеченных строках, версия порога в конфиге и в каждом трейсе</td></tr>
+<tr><td>Нет приоритета в L2</td><td>Очередь с приоритетом и SLA, мошенничество и утеря карты вперёд очереди, SLA-наблюдатель</td></tr>
+<tr><td>Склейка по смыслу</td><td>Привязка только по явному треду; связь с прошлыми обращениями проставляется после классификации, путь не блокирует</td></tr>
+</table></div>
+
+<h2>Контракт агента v1</h2>
+<p><b>Запрос:</b> текст, канал, сегмент и продукты клиента, последние сообщения треда, метаданные вложений, <code>trace_id</code>, ключ идемпотентности вызова.</p>
+<p><b>Ответ:</b> категория, подкатегория, сложность, приоритет, список интентов (мультиметка), уверенность, тональность, язык, флаги безопасности, сущности, саммари, черновик ответа, источники и оценка опоры, признак «нужно уточнение» с текстом вопроса, расход токенов, версии модели, промпта и таксономии.</p>
+
+<h2>Политика (чистый код, порядок проверок)</h2>
+<ol>
+<li>Невалидный ответ, таймаут, деградация контекста: эскалация или отложенный повтор.</li>
+<li>Любой флаг безопасности, мошенничество, жалоба, угрозы, юридические темы: эскалация, высокий приоритет.</li>
+<li>Финансовое или необратимое действие, VIP и private, крупная сумма: L2 или эскалация.</li>
+<li>Несколько интентов или негативная тональность: L2 (декомпозиция в тикете).</li>
+<li>Низкая уверенность или слабая опора на источники: уточнение, при повторе L2.</li>
+<li>Простой вопрос, класс в allow-list, высокая уверенность и опора: автоответ.</li>
+</ol>
+
+<h2>Таблицы PostgreSQL</h2>
+<div class="tw"><table>
+<tr><th>Таблица</th><th>Назначение</th></tr>
+<tr><td><code>conversations</code></td><td>тред, клиент, канал, статус, связь с прошлым обращением</td></tr>
+<tr><td><code>messages</code></td><td>автор (клиент, агент, оператор), текст, ID канала, статус обработки, lease</td></tr>
+<tr><td><code>tickets</code></td><td>очередь, приоритет, SLA, ключ идемпотентности (сообщение-инициатор)</td></tr>
+<tr><td><code>events</code></td><td>журнал: тип (автоответ, L2, эскалация, вызов агента, блокировка, действие оператора), время</td></tr>
+<tr><td><code>traces</code></td><td>шаги, задержка, токены, стоимость, решение, версии (только маскированные данные)</td></tr>
+<tr><td><code>delivery</code></td><td>отправка ответа, ключ идемпотентности, статус</td></tr>
+<tr><td><code>config_versions</code></td><td>пороги, allow-list, таксономия</td></tr>
+</table></div>
+
+<h2>Допущения и ограничения MVP</h2>
+<ul>
+<li><code>client_id</code> принимается только от шлюза, шлюзы в хакатоне заглушки (допущение для README). Данные CRM не попадают в ответ без правил политики.</li>
+<li>Доставка ответов без outbox: ключ идемпотентности и статус доставки, повторы при сбое канала.</li>
+<li>Защита от флуда: лимит длины текста и вложений, остальное за рамками MVP.</li>
+<li>Одна БД и один процесс бэкенда; масштабирование и вынос очереди описываются в README как следующий шаг.</li>
+<li>Режим запуска со стабом агента для воспроизводимости у жюри, режим с реальной моделью по ключу.</li>
+<li>Тесты: таблица правил политики, контрактные тесты со стабом агента, golden и adversarial наборы, регрессия на «мошенничество».</li>
+</ul>
+</main>
+</body>
+</html>

@@ -1,0 +1,106 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: bank
+      POSTGRES_PASSWORD: bank
+      POSTGRES_DB: agent
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bank -d agent"]
+      interval: 2s
+      retries: 15
+  crm:
+    build: ./stubs/crm
+    environment:
+      CRM_DELAY_MS: "0"
+      CRM_FAIL_RATE: "0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  routing:
+    build: ./routing
+    environment:
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - type: bind
+        source: ./source/knowledge_base.md
+        target: /srv/source/knowledge_base.md
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./routing/models
+        target: /srv/routing/models
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  agent:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    ports: ["127.0.0.1:8002:8002"]
+    environment:
+      ROUTING_URL: http://routing:8003
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    volumes:
+      - type: bind
+        source: ./source/knowledge_base.md
+        target: /srv/source/knowledge_base.md
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      routing:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  worker:
+    build: .
+    command: ["python", "-m", "app.pipeline.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://bank:bank@db:5432/agent
+      CRM_URL: http://crm:8001
+      AGENT_URL: http://agent:8002
+    depends_on:
+      db:
+        condition: service_healthy
+      crm:
+        condition: service_healthy
+      agent:
+        condition: service_healthy
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://bank:bank@db:5432/agent
+      CRM_URL: http://crm:8001
+      DEMO_MODE: "1"
+      CRM_ADMIN_ENABLED: "1"
+      ADMIN_BOOTSTRAP_TOKEN: ${ADMIN_BOOTSTRAP_TOKEN:-}
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      db:
+        condition: service_healthy
+      crm:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

@@ -1,0 +1,182 @@
+{
+  "$defs": {
+    "AgentClientInfo": {
+      "properties": {
+        "segment": {
+          "enum": [
+            "mass",
+            "mass_affluent",
+            "premium",
+            "private",
+            "sme"
+          ],
+          "title": "Segment",
+          "type": "string"
+        },
+        "tenure_months": {
+          "minimum": 0,
+          "title": "Tenure Months",
+          "type": "integer"
+        },
+        "active_products": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Active Products",
+          "type": "array"
+        }
+      },
+      "required": [
+        "segment",
+        "tenure_months"
+      ],
+      "title": "AgentClientInfo",
+      "type": "object"
+    },
+    "AttachmentInfo": {
+      "properties": {
+        "filename": {
+          "title": "Filename",
+          "type": "string"
+        },
+        "mime_type": {
+          "title": "Mime Type",
+          "type": "string"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "source": {
+          "enum": [
+            "email_attachment",
+            "web_upload",
+            "messenger_media"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "checksum": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Checksum"
+        },
+        "content_available": {
+          "default": false,
+          "title": "Content Available",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "filename",
+        "mime_type",
+        "size_bytes",
+        "source"
+      ],
+      "title": "AttachmentInfo",
+      "type": "object"
+    },
+    "HistoryItem": {
+      "properties": {
+        "author": {
+          "enum": [
+            "client",
+            "agent",
+            "operator"
+          ],
+          "title": "Author",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "author",
+        "text"
+      ],
+      "title": "HistoryItem",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    },
+    "conversation_id": {
+      "title": "Conversation Id",
+      "type": "string"
+    },
+    "trace_id": {
+      "title": "Trace Id",
+      "type": "string"
+    },
+    "idempotency_key": {
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "text": {
+      "maxLength": 4000,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "channel": {
+      "enum": [
+        "app_chat",
+        "web_chat",
+        "email",
+        "web_form",
+        "messenger"
+      ],
+      "title": "Channel",
+      "type": "string"
+    },
+    "attachments_meta": {
+      "items": {
+        "$ref": "#/$defs/AttachmentInfo"
+      },
+      "title": "Attachments Meta",
+      "type": "array"
+    },
+    "client": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentClientInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/HistoryItem"
+      },
+      "maxItems": 10,
+      "title": "History",
+      "type": "array"
+    }
+  },
+  "required": [
+    "request_id",
+    "conversation_id",
+    "trace_id",
+    "idempotency_key",
+    "text",
+    "channel"
+  ],
+  "title": "AgentRequest",
+  "type": "object"
+}
