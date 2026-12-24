@@ -33,15 +33,20 @@ PUBLIC_PARAGRAPHS = {
 # These sections contain customer-facing documentation. Internal operating
 # procedures, regulatory guidance and worked examples may not be sent to a model.
 PUBLIC_REFERENCE_SECTIONS = frozenset({
-    "2.1", "2.2", "2.3", "2.6", "2.7", "2.8",
+    "2.1", "2.2", "2.3", "2.4", "2.6", "2.7", "2.8",
     "3.1", "3.2", "3.3", "3.4", "3.6", "3.7",
-    "4.1", "4.2", "4.3", "4.4", "4.6", "4.7", "4.8",
+    "4.1", "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8",
     "5.1", "5.2", "5.3", "5.6", "5.7", "5.8",
     "6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8",
 })
 _HEADING = re.compile(r"^#{2,4}\s+(\d+(?:\.\d+)*)\.\s+(.+)$")
+_WORKED_EXAMPLE = re.compile(r"(?:^|\()\s*учебный пример\b", re.I)
+_TABLE_HEADER = re.compile(r"^(\|[^\n]+)\n\|\s*:?-+")
 _DEPOSIT_QUERY_FORMS = re.compile(r"\bставк\w*\b|\bвклад\w*\b|\bдепозит\w*\b")
 _ABROAD_FORMS = re.compile(r"\b(?:за границ\w*|за рубеж\w*)\b")
+_TOPUP_FORMS = re.compile(
+    r"\b(?:пополн\w*|добав\w*\s+(?:деньг\w*|средств\w*)|(?:дополнительн\w*|нов\w*)\s+взнос\w*)\b",
+)
 _QUESTION_PARTS = re.compile(
     r"(?<=[?!;])\s+|(?<!\d)\.\s+|\s+(?:и|или)\s+(?=(?:как|где|куда|когда|"
     r"како\w*|(?:\w+\s+){1,2}ли)\b)", re.I,
@@ -129,6 +134,7 @@ def matching_answer_topic(question: str) -> str | None:
 
 def _search_text(text: str) -> str:
     normalized = _ABROAD_FORMS.sub("за рубежом", normalize_topic_text(text))
+    normalized = _TOPUP_FORMS.sub("пополнение", normalized)
     return _DEPOSIT_QUERY_FORMS.sub(
         lambda match: "ставка" if match[0].startswith("ставк") else "вклад", normalized
     )
@@ -143,6 +149,7 @@ class Passage:
     answer_topic: str | None = None
     related_sources: tuple[str, ...] = ()
     guide: str | None = None
+    worked_example: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,6 +222,8 @@ def _passages(document: str) -> list[Passage]:
     section = title = ""
     block: list[tuple[int, str]] = []
     guide_lines: dict[tuple[str, str], int] = {}
+    worked_example = False
+    example_intro: tuple[int, str] | None = None
 
     def flush() -> None:
         if block:
@@ -227,7 +236,13 @@ def _passages(document: str) -> list[Passage]:
                 topic, question = approved
                 passages.append(Passage(section, source, text, question, topic))
             else:
-                passages.append(Passage(section, source, text, f"{title} {text}"))
+                related = ()
+                if example_intro and not worked_example and text.startswith("Обратите внимание:"):
+                    intro_line, intro_text = example_intro
+                    text = f"{intro_text}\n{text}"
+                    related = (f"source/knowledge_base.md#L{intro_line}",)
+                passages.append(Passage(section, source, text, f"{title} {text}",
+                                        related_sources=related, worked_example=worked_example))
             block.clear()
 
     document_lines = document.splitlines()
@@ -236,7 +251,16 @@ def _passages(document: str) -> list[Passage]:
         if heading:
             flush()
             section, title = heading.groups()
+            worked_example = False
+            example_intro = None
             continue
+        if _WORKED_EXAMPLE.search(line):
+            flush()
+            worked_example = True
+            example_intro = (number, line.strip())
+        elif worked_example and line.startswith("Обратите внимание:"):
+            flush()
+            worked_example = False
         guide_lines[(section, line.strip())] = number
         if not section or not line.strip() or line.strip() == "---" or line.startswith("**"):
             flush()
@@ -267,12 +291,30 @@ def _passages(document: str) -> list[Passage]:
 class KnowledgeIndex:
     def __init__(self, document: str) -> None:
         self.passages = _passages(document)
+        self.public_indices = [
+            i for i, passage in enumerate(self.passages)
+            if passage.section in PUBLIC_REFERENCE_SECTIONS and passage.guide is None and not passage.worked_example
+        ]
+        public = set(self.public_indices)
+        self.public_neighbors = [
+            (i, i + 1) for i in self.public_indices
+            if i + 1 in public and self.passages[i].section == self.passages[i + 1].section
+        ]
         self.vectorizer = FeatureUnion([
             ("words", TfidfVectorizer(ngram_range=(1, 2))),
             ("characters", TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5))),
         ])
         self.vectors = self.vectorizer.fit_transform(
             [_search_text(passage.search_text) for passage in self.passages]
+        )
+        table_headers = {
+            i: self.passages[i].search_text.partition(self.passages[i].text)[0] + header[1]
+            for i in self.public_indices if (header := _TABLE_HEADER.match(self.passages[i].text))
+        }
+        self.public_table_indices = list(table_headers)
+        self.public_table_vectors = (
+            self.vectorizer.transform([_search_text(header) for header in table_headers.values()])
+            if table_headers else None
         )
 
     def search(self, question: str, subcategory: str, sections: tuple[str, ...], limit: int = 6) -> list[Hit]:
@@ -306,16 +348,25 @@ class KnowledgeIndex:
         queries = self.vectorizer.transform(list(map(_search_text, dict.fromkeys((question, *parts)))))
         similarities = (self.vectors @ queries.T).toarray() / 2
         scores = np.maximum(similarities[:, 0], 0.85 * similarities.max(axis=1))
+        if self.public_table_vectors is not None:
+            header_scores = (self.public_table_vectors @ queries.T).toarray() / 2
+            scores[self.public_table_indices] = np.maximum(
+                scores[self.public_table_indices], 0.85 * header_scores.max(axis=1),
+            )
+        contextual = scores.copy()
+        # A heading or introduction often matches the question while the facts sit in an adjacent list or table.
+        for left, right in self.public_neighbors:
+            contextual[left] = max(contextual[left], 0.80 * scores[right])
+            contextual[right] = max(contextual[right], 0.80 * scores[left])
         # A routed topic is a ranking hint. A mistaken or incomplete topic must not hide a public source.
         preferred = frozenset(sections or ())
+        minimum_score = 0.04 if preferred else 0.07
         matches = [
-            (float(score) + (0.04 if passage.section in preferred else 0), passage)
-            for passage, score in zip(self.passages, scores)
-            if passage.section in PUBLIC_REFERENCE_SECTIONS and passage.guide is None
-            and score >= (0.04 if preferred else 0.07)
+            (float(contextual[i]) + (0.04 if self.passages[i].section in preferred else 0), i)
+            for i in self.public_indices if contextual[i] >= minimum_score
         ]
         matches.sort(key=lambda hit: hit[0], reverse=True)
-        return [passage for _, passage in matches[:limit]]
+        return [self.passages[i] for _, i in matches[:limit]]
 
 
 @lru_cache(maxsize=1)

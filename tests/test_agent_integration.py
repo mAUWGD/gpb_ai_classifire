@@ -95,6 +95,27 @@ def test_public_search_can_find_better_evidence_outside_the_routed_section():
     assert all(passage.section.split(".")[0] in {"2", "3", "4", "5", "6"} for passage in passages)
 
 
+@pytest.mark.parametrize(("question", "expected"), [
+    ("Что нужно сделать с остатком и незавершёнными операциями перед закрытием карты?", "L94"),
+    ("Что указывает банк о последствиях просрочки и передаче информации в бюро?", "L274-L276"),
+    ("В какой из перечисленных вкладов можно после открытия добавлять деньги?", "L147-L151"),
+    ("Какие категории услуг можно оплатить в приложении и интернет-банке?", "L317-L321"),
+])
+def test_public_search_supplies_detailed_passages_alongside_section_summaries(question, expected):
+    passages = load_knowledge_index().search_public(question, None)
+    assert any(passage.source.endswith(f"#{expected}") for passage in passages)
+
+
+def test_public_search_excludes_training_rates_from_a_public_section():
+    passages = load_knowledge_index().search_public(
+        "Как посчитать ставку «Срочного максимума» на 6 месяцев по таблице калькулятора?", ("3.2",), limit=200,
+    )
+    note = next(passage for passage in passages if passage.source.endswith("#L164"))
+    assert "учебный пример для вклада «Срочный максимум»" in note.text
+    assert "source/knowledge_base.md#L155" in note.related_sources
+    assert not any(passage.worked_example for passage in passages)
+
+
 @pytest.mark.parametrize("text", [
     "Какие кредиты предоставляет банк?",
     "Какие виды кредитов у вас есть?",

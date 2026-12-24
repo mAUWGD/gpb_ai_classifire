@@ -56,6 +56,11 @@ _SBP = re.compile(r"\bсбп\b|систем\w+ быстр\w+ платеж")
 _PERSONAL_LIMIT = re.compile(r"\b(?:у меня|(?:мой|моего|моему|текущ\w+|личн\w+)\s+(?:суточн\w+\s+)?лимит|по моему счету|остаток лимита)\b")
 _TRANSFER_CASE = re.compile(r"платеж\s+сегодня|списал\w*|деньги\s+не\s+дошли|превышен\w*|отклонен\w*|обойт\w*")
 _SETUP = re.compile(r"\b(?:как|где)\s+(?:мне\s+|самостоятельно\s+)?(?:поднят|повыс|увелич|измен|настро)\w*.{0,32}\bлим[иi][тt]\w*")
+_SETUP_NAVIGATION = re.compile(
+    r"\b(?:где|в каком\s+(?:разделе|меню|блоке))\b[^.!?;]{0,100}"
+    r"\b(?:настро\w*|регулиров\w*|поднят\w*|повыс\w*|увелич\w*|измен\w*)\b[^.!?;]{0,32}"
+    r"\b(?:лимит\w*|ограничени\w*|допустим\w+\s+сумм\w*)\b",
+)
 _GENERAL_LIMIT = re.compile(r"\bкако(?:й|е|ва)\b.{0,30}\b(?:лимит|ограничени)|\bкакие\b.{0,30}\b(?:лимит|ограничени)|"
                             r"\bсколько\b.{0,30}\b(?:можно\b.{0,20})?(?:перевест|переводит|отправит)")
 _HARD_CAP = re.compile(r"максимальн\w*|предельн\w*|потолок|жестк\w*")
@@ -91,7 +96,7 @@ def guide_for(question: str, topic: str) -> str | None:
     if topic == "transfer_security_limits" and _TRANSFER.search(text):
         if _PERSONAL_LIMIT.search(text) or _TRANSFER_CASE.search(text):
             return None
-        if _SETUP.search(text):
+        if _SETUP.search(text) or _SETUP_NAVIGATION.search(text):
             return "transfer_limit_setup"
         if _SBP.search(text) and _GENERAL_LIMIT.search(text) and not (_HARD_CAP.search(text) and _MONTH.search(text)):
             return "sbp_limits"

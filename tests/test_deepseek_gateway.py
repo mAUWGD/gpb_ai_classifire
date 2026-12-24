@@ -241,3 +241,32 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
     assert unknown.operator_draft and unknown.operator_draft.text != unsupported_answer
     assert decide(risk, None, None, False).branch == "escalated"
     assert decide(phishing, None, None, False).reason == "suspected_fraud"
+
+
+def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch):
+    seen = []
+    answer_text = "Откройте «Платежи» → «Лимиты». Подтвердите повышение кодом из SMS или push."
+
+    def handle(request):
+        body = json.loads(json.loads(request.content)["messages"][1]["content"])
+        seen.append(body)
+        assert len(body["passages"]) == 1
+        assert "«Платежи» → «Лимиты»" in body["passages"][0]["text"]
+        assert "«Лимиты и безопасность»" not in body["passages"][0]["text"]
+        if "answer" in body:
+            assert body["answer"] == answer_text
+            return completion('{"fully_supported": true}')
+        return completion(json.dumps({"answer": answer_text, "passage_ids": [0]}))
+
+    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    with TestClient(app) as service:
+        response = service.post("/v1/process", json={
+            "request_id": "transfer-menu", "trace_id": "transfer-menu", "conversation_id": "c-test",
+            "idempotency_key": "transfer-menu", "channel": "app_chat",
+            "text": "В каком меню самому искать настройку лимита переводов? Чем подтверждают повышение?",
+        })
+    answer = AgentResponse.model_validate(response.raise_for_status().json())
+    assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L343-L349"]
+    assert len(seen) == 2
+    assert decide(answer, None, None, False).branch == "auto"

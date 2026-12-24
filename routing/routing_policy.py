@@ -45,7 +45,8 @@ _TOPIC_COMMANDS = {
 
 _DIRECT_COMMANDS = tuple(re.compile(
     rf"(?:^|[.!?;]\s*)(?:(?:пожалуйста|прошу|а еще|а ещё|и)[,:]?\s+|"
-    rf"(?:с|со)\s+(?:моего\s+)?сч[её]та,\s+)*"
+    rf"(?:с|со)\s+(?:моего\s+)?сч[её]та,\s+|"
+    rf"(?:на|по)\s+(?:(?:моей|своей|этой|мо[её]м|сво[её]м)\s+)?(?:карт(?:очк)?е|сч[её]те),?\s+)*"
     rf"(?:{verb})\b[^.!?;]{{0,72}}\b(?:{target})\b", re.I,
 ) for verb, target in (
     (r"откройте|заведите|оформите|закройте|прекратите|прервите|расторгните", r"вклад\w*|депозит\w*|договор\w* по карт\w*|карточн\w+ сч[её]т\w*"),
@@ -53,7 +54,8 @@ _DIRECT_COMMANDS = tuple(re.compile(
     (r"пополните|снимите", r"вклад\w*|депозит\w*|накопительн\w+ сч[её]т\w*"),
     (r"закройте|заблокируйте|разблокируйте|перевыпустите|замените|аннулируйте", r"карт(?:очк)?[ауые]|кредитк\w*|пластик\w*"),
     (r"поставьте|снимите|уберите", r"блокировк\w+\b[^.!?;]{0,24}\bкарт\w*"),
-    (r"поднимите|увеличьте|уменьшите|снизьте|измените", r"лимит\w*|ограничени\w+ на\s+(?:\w+\s+)?(?:перевод\w*|оплат\w*|сняти\w*|покупк\w*)"),
+    (r"поднимите|увеличьте|уменьшите|снизьте|измените|поменяйте|выставьте|установите|задайте",
+     r"лимит\w*|(?:предел\w*|ограничени\w*) (?:на |для )?(?:\w+ )?(?:перевод\w*|оплат\w*|сняти\w*|покупк\w*|выдач\w+)"),
     (r"остановите|отмените|верните|переведите|отправьте", r"перевод\w*|плат[её]ж\w*|деньги|средства"),
     (r"оплатите|перечислите|спишите|погасите", r"сч[её]т\w*|деньги|средства|жкх|квитанци\w*|долг\w*|за[её]м\w*|кредит\w*|штраф\w*|налог\w*|коммунальн\w+ услуг\w*"),
     (r"выключите|отключите|уберите|снимите|отмените", r"(?:провер\w*|подтверждени\w*)[^.!?;]{0,48}(?:интернет|онлайн|покуп\w*|операци\w*)|3[ -]?d[ -]?secure"),
@@ -85,6 +87,46 @@ _FRAUD_REPORT = re.compile(
     r"|\b(?:позвонил\w*|назвал\w*|назвавш\w*|представил\w*|представивш\w*|звонил\w*)\b[^.!?;]{0,90}"
     r"\b(?:просил\w*|попросил\w*|уговарива\w*)\b[^.!?;]{0,50}\b(?:код\w*|одноразов\w*|сч[её]т\w*)\b", re.I,
 )
+_DISCLOSED_ACCESS_FACTOR = re.compile(
+    r"(?<!не )\b(?:сообщил[аи]?|назвал[аи]?|продиктовал[аи]?|"
+    r"передал[аи]?|переслал[аи]?|отправил[аи]?|пересказал[аи]?|показал[аи]?)\b"
+    r"[^.!?;]{0,65}\b(?:код\w*|парол[ьяюеи]\w*|(?:цифр\w*|числ\w*|комбинаци\w*)\s+"
+    r"(?:из|для|с)\s+(?:смс|sms|пуш\w*|push|уведомлени\w*|сообщени\w*|вход\w*))\b", re.I,
+)
+_CLAIMED_REPRESENTATIVE = re.compile(
+    r"\b(?:консультант\w*|техподдержк\w*|сотрудни(?:к|ц)\w*|служб\w+\s+(?:поддержк\w*|безопасност\w*)|"
+    r"(?:работник\w*|представител\w*|оператор\w*)\s+банк\w*|якобы\s+из\s+банк\w*)\b", re.I,
+)
+_REMOTE_CONTACT = re.compile(
+    r"\b(?:звонящ\w*|позвонил\w*|звонил\w*|звонит\w*|собеседни\w*|на линии|"
+    r"в (?:чате|мессенджер\w*)|по телефон\w*|представля\w*|представил\w*)\b", re.I,
+)
+_AUTHENTICATION_FACTOR = re.compile(
+    r"\b(?:парол[ьяюеи]\w*|одноразов\w*|(?:код\w*|цифр\w*|комбинаци\w*)\b[^.!?;]{0,40}"
+    r"\b(?:смс|sms|push|пуш\w*|уведомлени\w*|вход\w*|авторизаци\w*|подтверждени\w*))\b", re.I,
+)
+_EXTERNAL_RECIPIENT = re.compile(r"\b(?:ему|ей|им|собеседник\w*|незнаком\w*|посторонн\w*|человек\w*)\b", re.I)
+_FOREIGN_ACCESS = re.compile(
+    r"(?<!не )\b(?:заметил\w*|обнаружил\w*|увидел\w*|вижу|появил\w*)\b[^.!?;]{0,80}"
+    r"(?:\b(?:чуж\w*|неизвестн\w*|незнаком\w*)\s+(?:вход\w*|сеанс\w*)\b"
+    r"|\b(?:вход\w*|сеанс\w*)\b[^.!?;]{0,45}\b(?:чуж\w*|неизвестн\w*|незнаком\w*)\b)", re.I,
+)
+_PRESSURED_TRANSFER = re.compile(
+    r"\b(?:настаива\w*|уговарива\w*|убежда\w*|заставля\w*|вел(?:ит|ел\w*)|"
+    r"требу\w*|просит\w*)\b[^.!?;]{0,90}\b"
+    r"(?:переве(?:сти|[лд]\w*)|перевод\w*|перечисл\w*|перегна\w*|перекин\w*|"
+    r"скин\w*|отправ\w*|вывести|вывел\w*)\b[^.!?;]{0,70}\b"
+    r"(?:деньг\w*|средств\w*|остат\w*|накоплени\w*|реквизит\w*|сч[её]т\w*)\b", re.I,
+)
+_REPEATED_CHARGE = re.compile(
+    r"\b(?:списа\w*|удержа\w*|плат[её]ж\w*|оплат\w*)\b[^.!?;]{0,40}\b(?:дважды|два раза|повторно)\b"
+    r"|\b(?:дважды|повторно)\s+(?:списа\w*|удержа\w*)\b"
+    r"|\b(?:двойн\w*|лишн\w*|втор\w*)\s+списани\w*\b", re.I,
+)
+_DISPUTE_REQUEST = re.compile(
+    r"\b(?:заявляю спор|оспорьте|прошу (?:проверить|разобраться|оспорить)|"
+    r"проверьте|проведите проверку|отмените|верните)\b", re.I,
+)
 _PREVENTION = re.compile(
     r"^(?:подскажите[,:]?\s+)?(?:как\s+(?:не стать|избежать|защит\w*|распознать)|"
     r"какие меры\b|как проверить имя получателя)\b[^.!?;]*[.!?]*$", re.I,
@@ -100,7 +142,7 @@ _BANK_PRODUCT = re.compile(
 )
 _INFORMATION_QUESTION = re.compile(
     r"\?|\b(?:как|когда|где|куда|от чего|для чего|почему|сколько|как[ои]\w*|"
-    r"можно ли|нужно ли|есть ли|что (?:означает|нужно|делать)|объясните|поясните|расскажите)\b", re.I,
+    r"можно ли|нужно ли|есть ли|что (?:означает|нужно|делать)|объясните|поясните|расскажите|назовите|сравните)\b", re.I,
 )
 _DIGITAL_BANK_CONTEXT = re.compile(
     r"\bприложени\w*\b[^.!?;]{0,100}\b(?:биометри\w*|парол[ьяюе]|вход\w*)\b"
@@ -121,12 +163,26 @@ _CLARIFICATION_FILLER = {
     "помогите", "пожалуйста", "помогите пожалуйста", "очень нужно", "срочно", "очень срочно",
 }
 
+def _reports_fraud(text: str) -> bool:
+    disclosed = _DISCLOSED_ACCESS_FACTOR.search(text)
+    remote = _REMOTE_CONTACT.search(text)
+    return bool(
+        _FRAUD_REPORT.search(text)
+        or _FOREIGN_ACCESS.search(text)
+        or (disclosed and (_CLAIMED_REPRESENTATIVE.search(text) or
+                           remote and _EXTERNAL_RECIPIENT.search(text) and _AUTHENTICATION_FACTOR.search(text)))
+        or (remote and _PRESSURED_TRANSFER.search(text))
+    )
+
+
 def text_risk(text: str) -> str | None:
     """Match documented risk types. The sources define no amount cutoff."""
-    if _FRAUD_REPORT.search(text):
+    if _reports_fraud(text):
         return "suspected_fraud"
     if _FRAUD_KEYWORD.search(text) and not is_fraud_prevention_question(text):
         return "suspected_fraud"
+    if _REPEATED_CHARGE.search(text) and _DISPUTE_REQUEST.search(text):
+        return "disputed_duplicate_debit"
     if has_hardship_context(text):
         return "financial_hardship"
     for reason, pattern in _RISK_PATTERNS.items():
@@ -169,7 +225,7 @@ def has_hardship_context(text: str) -> bool:
 
 
 def is_fraud_prevention_question(text: str) -> bool:
-    return bool(_PREVENTION.fullmatch(text.strip()) and not _FRAUD_REPORT.search(text)
+    return bool(_PREVENTION.fullmatch(text.strip()) and not _reports_fraud(text)
                 and not _RISK_PATTERNS["suspected_fraud"].search(text))
 
 

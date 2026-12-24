@@ -11,6 +11,7 @@ from agent.entities import extract_entities
 from agent.generation import (
     answer_faq, answer_from_public_knowledge, draft_for_operator, eligible_public_question, faq_evidence,
 )
+from agent.public_guides import guide_for
 from agent.retrieval import ANSWER_TOPICS, load_knowledge_index, matching_answer_topic
 from agent.routing_client import RoutingClient, RoutingUnavailable
 from app.pipeline.contract import AgentRequest, AgentResponse, Reply, RoutingAdvice, Usage, Versions
@@ -19,7 +20,7 @@ from routing.main import process_message
 from routing.runtime import load_routing_models
 
 
-VERSIONS = Versions(model="local-routing-v8", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
+VERSIONS = Versions(model="local-routing-v9", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
 _CONTEXT_QUESTION = re.compile(
     r"(?:а\s+)?(?:где (?:именно|это (?:найти|посмотреть)|е[её] (?:найти|скачать)|его (?:найти|посмотреть))|"
     r"в каком разделе(?: приложения)?|как (?:это сделать|е[её] скачать|его посмотреть))[?.! ]*",
@@ -55,7 +56,11 @@ def _reply_for(result: dict, gateway: DeepSeekGateway | None) -> tuple[str | Non
     evidence = []
     if topic in ANSWER_TOPICS:
         sections = TOPICS_BY_ID[topic].sections
-        evidence = faq_evidence(question, index.search(question, topic, sections), topic)
+        hits = index.search(question, topic, sections)
+        evidence = faq_evidence(question, hits, topic)
+        if can_search_public and not evidence and guide_for(question, topic) == "transfer_limit_setup":
+            # Confirm every part of the question from the transfer instructions, even if the request has two clauses.
+            evidence = [hit for hit in hits if hit.passage.guide == "transfer_limit_setup"]
         if evidence and (not can_search_public or evidence[0].passage.guide is not None):
             faq_gateway = gateway if l1 and can_use_model else None
             reply, usage = answer_faq(question, evidence, faq_gateway)
@@ -176,7 +181,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         clarify_question=clarification,
         usage=usage,
         versions=VERSIONS if gateway is None else VERSIONS.model_copy(update={
-            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "grounded-rag-deepseek-v7",
+            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "grounded-rag-deepseek-v8",
         }),
         routing=RoutingAdvice(
             first_queue=queue, reason=reason, requires_hitl_review=result["requires_hitl_review"],
