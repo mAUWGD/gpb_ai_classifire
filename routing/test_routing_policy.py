@@ -67,6 +67,7 @@ class RoutingPolicyTests(unittest.TestCase):
 
     def test_critical_regressions_create_ready_hitl_without_a_topic_prediction(self):
         cases = (
+            ("Представившийся менеджером собеседник попросил сообщить одноразовый код.", "suspected_fraud"),
             ("Откройте на моё имя вклад на полгода и разместите на нём средства.", "financial_or_irreversible_action"),
             ("Доход упал, по старому графику не потяну. Как договориться об изменении условий кредита?", "financial_hardship"),
             ("Оплатите мой выставленный счёт за ЖКХ с карты.", "financial_or_irreversible_action"),

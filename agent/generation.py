@@ -1,4 +1,4 @@
-"""Generation adapter and verification for an extractive reply."""
+"""Public reply generation and source verification."""
 
 from dataclasses import dataclass
 import re
@@ -7,6 +7,7 @@ from agent.deepseek import DeepSeekGateway
 from agent.public_guides import guide_for, has_only_guide_context
 from agent.retrieval import Hit, Passage, needs_nonpublic_information, outside_public_faq
 from app.pipeline.contract import Reply, Usage
+from routing.routing_policy import is_information_question
 
 
 MIN_ANSWER_SIMILARITY = 0.40
@@ -19,12 +20,13 @@ _FOLLOWUP_QUESTION = re.compile(
 _AFTER_QUESTION = re.compile(r"\?\s*(?!(?:спасибо|благодарю)[.! ]*$)\w", re.I)
 _HANDOFF_DRAFT = "Здравствуйте! Специалист проверит детали обращения и сообщит результат в этом чате."
 _STRUCTURED_GUIDES = {"loan_catalog", "balance_navigation"}
-_PUBLIC_QUESTION = re.compile(
-    r"\b(?:как|где|когда|како\w*|какие|сколько|что|можно ли|нужно ли|есть ли|расскажите|объясните|подскажите)\b"
-)
-_PERSONAL_CONTEXT = re.compile(
-    r"\b(?:у меня|для меня|сколько я|мой|моя|мою|моего|моей|моем|моему|своему|"
-    r"мне (?:одобр\w*|дадут|даст|выдадут|выдаст|доступ\w*)|по моей заявке|чуж\w*)\b"
+_PRIVATE_LOOKUP = re.compile(
+    r"\b(?:чуж\w+|другого человека|(?:моей|мою|моих|своей|свою)\s+заявк\w*)\b"
+    r"|\b(?:точн\w*|текущ\w*|фактическ\w*)\s+(?:ставк\w*|сумм\w*|остат\w*|дат[ауые]|лимит\w*)\b"
+    r"|\b(?:проверьте|посмотрите|найдите|разыщите)\b[^.!?;]{0,65}"
+    r"\b(?:мой|мою|мо[её]м|моего|моей|вчерашн\w*|внутри банк\w*|по журнал\w*)\b"
+    r"|\b(?:мне одобр\w*|мне уже начисл\w*|сколько (?:бонус\w*\s+)?я уже|"
+    r"какой у меня (?:остат\w*|баланс|лимит\w*)|сколько (?:у меня|денег у меня))\b"
 )
 
 
@@ -53,23 +55,17 @@ def faq_evidence(question: str, hits: list[Hit], subcategory: str) -> list[Hit]:
 
 
 def answer_faq(question: str, evidence: list[Hit], gateway: DeepSeekGateway | None = None) -> tuple[Reply | None, Usage]:
-    usage = Usage()
     guide = evidence[0].passage.guide if evidence else None
-    if gateway is None or (guide in _STRUCTURED_GUIDES and len(evidence) == 1):
-        draft = generate_answer(question, evidence)
-    else:
-        index, usage = gateway.select(question, [hit.passage.text for hit in evidence])
-        if index is None:
-            return None, usage
-        passage = evidence[index].passage
-        draft = Draft(passage.text, passage.source)
+    if gateway is not None and not (guide in _STRUCTURED_GUIDES and len(evidence) == 1):
+        return answer_from_public_knowledge(question, [hit.passage for hit in evidence], gateway)
+    draft = generate_answer(question, evidence)
     if draft is None:
-        return None, usage
+        return None, Usage()
     verified = next((hit.passage for hit in evidence
                      if draft.source == hit.passage.source and draft.text == hit.passage.text), None)
     if verified is None:
-        return None, usage
-    return Reply(text=draft.text, sources=[verified.source, *verified.related_sources], grounding=1.0), usage
+        return None, Usage()
+    return Reply(text=draft.text, sources=[verified.source, *verified.related_sources], grounding=1.0), Usage()
 
 
 def check_grounded_reply(
@@ -80,26 +76,19 @@ def check_grounded_reply(
 
 def eligible_public_question(question: str, topic: str | None) -> bool:
     text = question.casefold().replace("ё", "е")
-    return bool(_PUBLIC_QUESTION.search(text) and not (
-        _PERSONAL_CONTEXT.search(text) or _AFTER_QUESTION.search(text)
-        or _FOLLOWUP_QUESTION.search(text) or outside_public_faq(text)
-        or needs_nonpublic_information(text, topic)
-    ))
+    return is_information_question(text) and not (
+        _PRIVATE_LOOKUP.search(text) or needs_nonpublic_information(text, topic)
+    )
 
 
 def answer_from_public_knowledge(
     question: str, passages: list[Passage], gateway: DeepSeekGateway,
 ) -> tuple[Reply | None, Usage]:
-    if not passages:
-        return None, Usage()
-    indices, usage = gateway.select_public(question, [passage.text for passage in passages])
-    if not indices:
+    draft, usage = gateway.compose(question, [passage.text for passage in passages])
+    if draft is None:
         return None, usage
-    selected = [passages[index] for index in indices]
-    text = "\n\n".join(passage.text for passage in selected)
-    if len(text) > 4000:
-        return None, usage
-    verified, verification_usage = gateway.verify_public(question, [passage.text for passage in selected])
+    selected = [passages[index] for index in draft.passage_ids]
+    verified, verification_usage = gateway.verify(question, draft.text, [passage.text for passage in selected])
     usage = Usage(
         tokens_in=usage.tokens_in + verification_usage.tokens_in,
         tokens_out=usage.tokens_out + verification_usage.tokens_out,
@@ -108,7 +97,7 @@ def answer_from_public_knowledge(
     if not verified:
         return None, usage
     sources = list(dict.fromkeys(source for passage in selected for source in (passage.source, *passage.related_sources)))
-    return Reply(text=text, sources=sources, grounding=1.0), usage
+    return Reply(text=draft.text, sources=sources, grounding=1.0), usage
 
 
 def verified_reply(question: str, hits: list[Hit], subcategory: str) -> Reply | None:

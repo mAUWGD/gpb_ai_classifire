@@ -19,7 +19,7 @@ from routing.main import process_message
 from routing.runtime import load_routing_models
 
 
-VERSIONS = Versions(model="local-routing-v7", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
+VERSIONS = Versions(model="local-routing-v8", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
 _CONTEXT_QUESTION = re.compile(
     r"(?:а\s+)?(?:где (?:именно|это (?:найти|посмотреть)|е[её] (?:найти|скачать)|его (?:найти|посмотреть))|"
     r"в каком разделе(?: приложения)?|как (?:это сделать|е[её] скачать|его посмотреть))[?.! ]*",
@@ -29,29 +29,42 @@ _CONTEXT_REASONS = {
     "standard_first_line_service", "missing_topic_requires_clarification",
     "knowledge_topic_unresolved", "knowledge_topic_requires_specialist",
 }
+_PUBLIC_SEARCH_REASONS = {
+    "standard_first_line_service", "missing_topic_requires_clarification",
+    "knowledge_topic_requires_specialist", "operation_procedure_question",
+}
 
 
 def _reply_for(result: dict, gateway: DeepSeekGateway | None) -> tuple[str | None, Reply | None, Usage, bool]:
     question = result["normalized_text"]
     classification = result["classification"] or {}
-    topic = matching_answer_topic(question) or classification.get("subcategory")
-    sections = TOPICS_BY_ID[topic].sections if topic in TOPICS_BY_ID else None
+    classified_topic = classification.get("subcategory")
+    topic = matching_answer_topic(question) or classified_topic
     index = load_knowledge_index()
     l1 = result["first_queue"] == "L1"
+    safety = result["safety"]
+    can_use_model = (
+        gateway is not None and not result["requires_human_confirmation"] and not result["requires_hitl_review"]
+        and not safety["is_blocked"] and not safety.get("pii_types")
+    )
+    can_search_public = (
+        can_use_model and result["reason"] in _PUBLIC_SEARCH_REASONS
+        and classification.get("operation_intent") in {"other", "procedure"}
+        and eligible_public_question(question, topic)
+    )
+    evidence = []
     if topic in ANSWER_TOPICS:
+        sections = TOPICS_BY_ID[topic].sections
         evidence = faq_evidence(question, index.search(question, topic, sections), topic)
-        if evidence:
-            faq_gateway = gateway if l1 and not result["requires_human_confirmation"] else None
+        if evidence and (not can_search_public or evidence[0].passage.guide is not None):
+            faq_gateway = gateway if l1 and can_use_model else None
             reply, usage = answer_faq(question, evidence, faq_gateway)
             return topic, reply, usage, False
 
-    if (gateway is not None and (l1 or result["reason"] == "missing_topic_requires_clarification")
-            and not result["requires_human_confirmation"] and not result["requires_hitl_review"]
-            and not result["safety"]["is_blocked"] and not result["safety"].get("pii_types")
-            and classification.get("operation_intent") in {"other", "procedure"}
-            and eligible_public_question(question, topic)):
-        passages = index.search_public(question, sections)
-        reply, usage = answer_from_public_knowledge(question, passages, gateway)
+    if gateway is not None and can_search_public:
+        sections = TOPICS_BY_ID[classified_topic].sections if classified_topic in TOPICS_BY_ID else None
+        passages = [hit.passage for hit in evidence] + index.search_public(question, sections)
+        reply, usage = answer_from_public_knowledge(question, list(dict.fromkeys(passages)), gateway)
         return topic, reply, usage, reply is not None
     return None, None, Usage(), False
 
@@ -163,7 +176,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         clarify_question=clarification,
         usage=usage,
         versions=VERSIONS if gateway is None else VERSIONS.model_copy(update={
-            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "extractive-rag-deepseek-v5",
+            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "grounded-rag-deepseek-v7",
         }),
         routing=RoutingAdvice(
             first_queue=queue, reason=reason, requires_hitl_review=result["requires_hitl_review"],

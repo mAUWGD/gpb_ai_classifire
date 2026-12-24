@@ -82,7 +82,7 @@ _FRAUD_REPORT = re.compile(
     r"|\b(?:украли|похитили|потерял\w*)\b[^.!?;]{0,25}\b(?:смартфон\w*|телефон\w*|карт[ауые]|кошел[её]к)\b"
     r"|\b(?:кошел[её]к|смартфон\w*)\b[^.!?;]{0,45}\b(?:пропал\w*|украден\w*)\b"
     r"|\bкарт[ауые]\b[^.!?;]{0,15}\bукраден\w*\b"
-    r"|\b(?:позвонил\w*|назвал\w*|представил\w*|звонил\w*)\b[^.!?;]{0,90}"
+    r"|\b(?:позвонил\w*|назвал\w*|назвавш\w*|представил\w*|представивш\w*|звонил\w*)\b[^.!?;]{0,90}"
     r"\b(?:просил\w*|попросил\w*|уговарива\w*)\b[^.!?;]{0,50}\b(?:код\w*|одноразов\w*|сч[её]т\w*)\b", re.I,
 )
 _PREVENTION = re.compile(
@@ -99,7 +99,12 @@ _BANK_PRODUCT = re.compile(
     r"ипотек\w*|перевод\w*|плат[её]ж\w*|списани\w*|банкомат\w*|сбп|к[еэ]шб[еэ]к\w*)\b", re.I,
 )
 _INFORMATION_QUESTION = re.compile(
-    r"\b(?:как|когда|где|почему|сколько|како\w*|можно ли|есть ли|что (?:означает|нужно|делать))\b", re.I,
+    r"\?|\b(?:как|когда|где|куда|от чего|для чего|почему|сколько|как[ои]\w*|"
+    r"можно ли|нужно ли|есть ли|что (?:означает|нужно|делать)|объясните|поясните|расскажите)\b", re.I,
+)
+_DIGITAL_BANK_CONTEXT = re.compile(
+    r"\bприложени\w*\b[^.!?;]{0,100}\b(?:биометри\w*|парол[ьяюе]|вход\w*)\b"
+    r"|\b(?:биометри\w*|парол[ьяюе]|вход\w*)\b[^.!?;]{0,100}\bприложени\w*\b", re.I,
 )
 
 _ATTACHMENT_DEPENDENCY = re.compile(
@@ -173,4 +178,8 @@ def is_complaint_guidance(text: str) -> bool:
 
 
 def is_banking_information_question(text: str) -> bool:
-    return bool(_BANK_PRODUCT.search(text) and _INFORMATION_QUESTION.search(text))
+    return bool(is_information_question(text) and (_BANK_PRODUCT.search(text) or _DIGITAL_BANK_CONTEXT.search(text)))
+
+
+def is_information_question(text: str) -> bool:
+    return bool(_INFORMATION_QUESTION.search(text))

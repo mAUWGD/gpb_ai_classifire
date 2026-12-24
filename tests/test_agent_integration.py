@@ -85,6 +85,16 @@ def test_retrieval_handles_paraphrase_and_links_to_knowledge_base(agent):
     assert decide(answer, None, None, False).branch == "auto"
 
 
+def test_public_search_can_find_better_evidence_outside_the_routed_section():
+    passages = load_knowledge_index().search_public(
+        "Можно ли объединить задолженность по кредитным картам при рефинансировании?",
+        ("5.2",),
+    )
+    assert any(passage.section == "4.8" and "задолженность по кредитным картам" in passage.text
+               for passage in passages)
+    assert all(passage.section.split(".")[0] in {"2", "3", "4", "5", "6"} for passage in passages)
+
+
 @pytest.mark.parametrize("text", [
     "Какие кредиты предоставляет банк?",
     "Какие виды кредитов у вас есть?",

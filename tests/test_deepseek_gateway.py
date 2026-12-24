@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent.app import app
-from agent.deepseek import DeepSeekGateway
+from agent.deepseek import ComposedAnswer, DeepSeekGateway
 from app.pipeline.contract import AgentResponse
 from app.pipeline.policy import decide
 
@@ -18,16 +18,24 @@ def completion(content, reason="stop") -> httpx.Response:
 
 
 @pytest.mark.parametrize(("content", "finish", "selected"), [
-    ('{"passage_id": 1}', "stop", 1),
-    ('{"passage_id": null}', "stop", None),
-    ('{"passage_id": 2}', "stop", None),
-    ('{"passage_id": -1}', "stop", None),
-    ('{"passage_id": true}', "stop", None),
-    ('{"passage_id": 0, "text": "unsupported"}', "stop", None),
-    ('{"passage_id": 0}', "length", None),
+    ('{"answer": "  Новый текст. ", "passage_ids": [1, 0]}', "stop", ComposedAnswer("Новый текст.", (1, 0))),
+    ('{"answer": null, "passage_ids": []}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": [2]}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": [-1]}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": [true]}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": [0, 0]}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": []}', "stop", None),
+    ('{"answer": " ", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "См. source/knowledge_base.md#L1", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "См. [1]", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "См. https://example.com", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "Этих сведений во фрагментах нет.", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "Оплата через [число]-D Secure.", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": [0], "source": "invented"}', "stop", None),
+    ('{"answer": "Текст", "passage_ids": [0]}', "length", None),
     ("   ", "stop", None),
 ])
-def test_gateway_reads_only_approved_passage_ids(content, finish, selected):
+def test_gateway_reads_answer_with_approved_passage_ids(content, finish, selected):
     def handle(request):
         body = json.loads(request.content)
         assert str(request.url) == "https://api.deepseek.com/chat/completions"
@@ -36,17 +44,20 @@ def test_gateway_reads_only_approved_passage_ids(content, finish, selected):
         assert body["response_format"] == {"type": "json_object"}
         assert body["thinking"] == {"type": "disabled"}
         assert json.loads(body["messages"][1]["content"]) == {
-            "question": "Где выписка по счёту [число]? Адрес [REDACTED:email].",
+            "question": "Где выписка по счёту [число]? Как работает 3-D Secure? Адрес [REDACTED:email].",
             "passages": [{"id": 0, "text": "Фрагмент А"}, {"id": 1, "text": "Фрагмент Б"}],
         }
         return completion(content, finish)
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     try:
-        index, usage = gateway.select("Где выписка по счёту 1234? Адрес user@example.com.", ["Фрагмент А", "Фрагмент Б"])
-        assert index == selected
+        answer, usage = gateway.compose(
+            "Где выписка по счёту 1234? Как работает 3-D Secure? Адрес user@example.com.",
+            ["Фрагмент А", "Фрагмент Б"],
+        )
+        assert answer == selected
         assert (usage.tokens_in, usage.tokens_out) == (25, 5)
-        assert gateway.select("Вопрос без источников", [])[0] is None
+        assert gateway.compose("Вопрос без источников", [])[0] is None
     finally:
         gateway.close()
 
@@ -57,27 +68,37 @@ def test_gateway_network_timeout_fails_closed():
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(timeout))
     try:
-        assert gateway.select("Где выписка?", ["Утверждённый текст"])[0] is None
+        assert gateway.compose("Где выписка?", ["Утверждённый текст"])[0] is None
     finally:
         gateway.close()
 
 
-@pytest.mark.parametrize(("selection", "expected"), [
-    ('{"passage_ids": [1, 0]}', [1, 0]),
-    ('{"passage_ids": []}', []),
-    ('{"passage_ids": [0, 0]}', []),
-    ('{"passage_ids": [false]}', []),
-    ('{"passage_ids": [2]}', []),
-    ('{"passage_ids": [0], "answer": "add an unsupported claim"}', []),
+@pytest.mark.parametrize(("verdict", "expected"), [
+    ('{"fully_supported": true}', True),
+    ('{"fully_supported": false}', False),
+    ('{"fully_supported": "true"}', False),
+    ('{"fully_supported": true, "note": "unexpected"}', False),
+    ('{}', False),
 ])
-def test_public_selection_rejects_bad_ids_and_generated_text(selection, expected):
-    transport = httpx.MockTransport(lambda request: completion(selection))
+def test_gateway_requires_an_explicit_verdict_on_the_exact_draft(verdict, expected):
+    def handle(request):
+        body = json.loads(request.content)
+        assert json.loads(body["messages"][1]["content"]) == {
+            "question": "Где посмотреть выписку?",
+            "answer": "Откройте раздел «Счета».",
+            "passages": [{"id": 0, "text": "Раздел приложения «Счета»"}],
+        }
+        return completion(verdict)
+
+    transport = httpx.MockTransport(handle)
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=transport)
     try:
-        ids, usage = gateway.select_public("Публичный вопрос", ["Справка А", "Справка Б"])
+        verified, usage = gateway.verify(
+            "Где посмотреть выписку?", "Откройте раздел «Счета».", ["Раздел приложения «Счета»"],
+        )
     finally:
         gateway.close()
-    assert ids == expected
+    assert verified is expected
     assert usage.tokens_out == 5
 
 
@@ -93,19 +114,24 @@ def test_gateway_does_not_wait_indefinitely_for_keepalive(monkeypatch):
     transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=KeepAlive()))
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=transport)
     try:
-        assert gateway.select("Где выписка?", ["Утверждённый текст"])[0] is None
+        assert gateway.compose("Где выписка?", ["Утверждённый текст"])[0] is None
     finally:
         gateway.close()
 
 
 def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     sent = []
+    rephrased = "Откройте «Счета» → «Выписки и справки», укажите период и формат выписки."
 
     def handle(request):
         data = json.loads(json.loads(request.content)["messages"][1]["content"])
         sent.append(data)
         if len(sent) == 1:
-            return completion('{"passage_id": 0}')
+            return completion(json.dumps({"answer": rephrased, "passage_ids": [0]}))
+        if len(sent) == 2:
+            assert data["answer"] == rephrased
+            assert data["passages"] == sent[0]["passages"][:1]
+            return completion('{"fully_supported": true}')
         return httpx.Response(429)
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
@@ -127,11 +153,11 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
         catalog = process(service, "Какие кредиты предлагает банк?", "R-5")
         balance_help = process(service, "Как посмотреть баланс карты?", "R-6")
 
-    assert len(sent) == 2 and all(set(x) == {"question", "passages"} for x in sent)
+    assert len(sent) == 3
     assert grounded.reply is not None
-    assert grounded.reply.text == sent[0]["passages"][0]["text"]
+    assert grounded.reply.text == rephrased != sent[0]["passages"][0]["text"]
     assert grounded.reply.sources == ["source/knowledge_base.md#L579"]
-    assert (grounded.usage.tokens_in, grounded.usage.tokens_out) == (25, 5)
+    assert (grounded.usage.tokens_in, grounded.usage.tokens_out) == (50, 10)
     assert decide(grounded, None, None, False).branch == "auto"
     assert decide(risky, None, None, False).branch == "escalated"
     assert private.reply is None and private.operator_draft is not None
@@ -146,10 +172,22 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
     checked_questions = []
     selected_texts = []
     valid_answers = {
-        "Что означает ПСК в кредитном договоре?": ("Полная стоимость кредита (ПСК)",),
-        "Какие документы нужны для заявки на ипотеку?": ("Документ, удостоверяющий личность",),
-        "Как работает оплата по QR-коду?": ("Оплата по QR-коду через СБП позволяет",),
+        "Что означает ПСК в кредитном договоре?": (
+            "Полная стоимость кредита (ПСК)", "В ПСК входят проценты и другие платежи по договору.",
+        ),
+        "Какие документы нужны для заявки на ипотеку?": (
+            "Документ, удостоверяющий личность", "Подготовьте удостоверение личности и документы на жильё. "
+            "Может потребоваться подтверждение дохода.",
+        ),
+        "Как работает оплата по QR-коду?": (
+            "Оплата по QR-коду через СБП позволяет", "Отсканируйте код продавца в приложении и подтвердите оплату.",
+        ),
+        "От чего зависят данные для трансграничного перевода и сроки зачисления?": (
+            "Сроки зачисления и состав необходимых сведений зависят", "Это зависит от страны и банка получателя.",
+        ),
     }
+    unsupported_question = "Какие документы нужны для заявки на ипотеку через посольство?"
+    unsupported_answer = "Возьмите в посольстве справку для ипотеки."
 
     def handle(request):
         body = json.loads(request.content)
@@ -157,17 +195,21 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
         if '"fully_supported"' in body["messages"][0]["content"]:
             checked_questions.append(data["question"])
             assert [passage["text"] for passage in data["passages"]] == selected_texts
-            return completion(json.dumps({"fully_supported": data["question"] in valid_answers}))
+            if data["question"] == unsupported_question:
+                assert data["answer"] == unsupported_answer
+                return completion('{"fully_supported": false}')
+            assert data["answer"] == valid_answers[data["question"]][1]
+            return completion('{"fully_supported": true}')
         assert '"passage_ids"' in body["messages"][0]["content"]
         outbound_questions.append(data["question"])
-        prefixes = valid_answers.get(data["question"], ())
-        if "посольство" in data["question"]:
-            prefixes = ("Документ, удостоверяющий личность",)
-        matches = [p for p in data["passages"] if any(prefix in p["text"] for prefix in prefixes)]
-        if prefixes:
-            assert matches, data
+        if data["question"] == unsupported_question:
+            prefix, draft = "Документ, удостоверяющий личность", unsupported_answer
+        else:
+            prefix, draft = valid_answers[data["question"]]
+        matches = [p for p in data["passages"] if prefix in p["text"]]
+        assert matches, data
         selected_texts[:] = [p["text"] for p in matches]
-        return completion(json.dumps({"passage_ids": [p["id"] for p in matches]}))
+        return completion(json.dumps({"answer": draft, "passage_ids": [p["id"] for p in matches]}))
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
@@ -180,18 +222,22 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
         return AgentResponse.model_validate(response.raise_for_status().json())
 
     with TestClient(app) as service:
-        for i, question in enumerate(valid_answers):
+        for i, (question, (_prefix, rephrased)) in enumerate(valid_answers.items()):
             answer = process(service, question, f"public-{i}")
-            assert answer.reply and answer.reply.text == "\n\n".join(selected_texts)
+            assert answer.reply and answer.reply.text == rephrased
+            assert answer.reply.sources and rephrased not in selected_texts
             assert answer.routing.answer_origin == "public_knowledge"
             assert decide(answer, None, None, False).rule == "grounded_public_knowledge"
 
-        unknown = process(service, "Какие документы нужны для заявки на ипотеку через посольство?", "unknown")
+        unknown = process(service, unsupported_question, "unknown")
         risk = process(service, "Что означает ПСК? Я не совершал списание.", "fraud")
+        phishing = process(service, "Представившийся сотрудником банка попросил назвать код, я назвал.", "phishing")
         personal = process(service, "Какие документы приложены к моей заявке на ипотеку?", "personal")
         private = process(service, next(iter(valid_answers)), "private", client={"segment": "private", "tenure_months": 2})
 
-    assert outbound_questions == [*valid_answers, "Какие документы нужны для заявки на ипотеку через посольство?"]
+    assert outbound_questions == [*valid_answers, unsupported_question]
     assert checked_questions == outbound_questions
-    assert all(answer.reply is None for answer in (unknown, risk, personal, private))
+    assert all(answer.reply is None for answer in (unknown, risk, phishing, personal, private))
+    assert unknown.operator_draft and unknown.operator_draft.text != unsupported_answer
     assert decide(risk, None, None, False).branch == "escalated"
+    assert decide(phishing, None, None, False).reason == "suspected_fraud"

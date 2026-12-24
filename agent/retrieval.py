@@ -35,12 +35,17 @@ PUBLIC_PARAGRAPHS = {
 PUBLIC_REFERENCE_SECTIONS = frozenset({
     "2.1", "2.2", "2.3", "2.6", "2.7", "2.8",
     "3.1", "3.2", "3.3", "3.4", "3.6", "3.7",
-    "4.1", "4.2", "4.3", "4.6", "4.7",
+    "4.1", "4.2", "4.3", "4.4", "4.6", "4.7", "4.8",
     "5.1", "5.2", "5.3", "5.6", "5.7", "5.8",
     "6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8",
 })
 _HEADING = re.compile(r"^#{2,4}\s+(\d+(?:\.\d+)*)\.\s+(.+)$")
 _DEPOSIT_QUERY_FORMS = re.compile(r"\bставк\w*\b|\bвклад\w*\b|\bдепозит\w*\b")
+_ABROAD_FORMS = re.compile(r"\b(?:за границ\w*|за рубеж\w*)\b")
+_QUESTION_PARTS = re.compile(
+    r"(?<=[?!;])\s+|(?<!\d)\.\s+|\s+(?:и|или)\s+(?=(?:как|где|куда|когда|"
+    r"како\w*|(?:\w+\s+){1,2}ли)\b)", re.I,
+)
 
 
 _ANSWER_CONCEPTS = {
@@ -123,8 +128,9 @@ def matching_answer_topic(question: str) -> str | None:
 
 
 def _search_text(text: str) -> str:
+    normalized = _ABROAD_FORMS.sub("за рубежом", normalize_topic_text(text))
     return _DEPOSIT_QUERY_FORMS.sub(
-        lambda match: "ставка" if match[0].startswith("ставк") else "вклад", normalize_topic_text(text)
+        lambda match: "ставка" if match[0].startswith("ставк") else "вклад", normalized
     )
 
 
@@ -293,20 +299,23 @@ class KnowledgeIndex:
                 break
         return (preferred + hits)[:limit]
 
-    def search_public(self, question: str, sections: tuple[str, ...] | None, limit: int = 5) -> list[Passage]:
-        allowed = PUBLIC_REFERENCE_SECTIONS if sections is None else PUBLIC_REFERENCE_SECTIONS.intersection(sections)
-        if not allowed:
+    def search_public(self, question: str, sections: tuple[str, ...] | None, limit: int = 12) -> list[Passage]:
+        if limit <= 0:
             return []
-        query = self.vectorizer.transform([_search_text(question)])
-        scores = (self.vectors @ query.T).toarray().ravel() / 2
-        ranked = np.argsort(-scores, kind="stable")
-        # A recognized topic bounds retrieval. An unresolved topic also needs a lexical match.
-        return [
-            self.passages[i]
-            for i in ranked
-            if self.passages[i].section in allowed and self.passages[i].guide is None
-            and (sections is not None or scores[i] >= 0.15)
-        ][:limit]
+        parts = [part for part in _QUESTION_PARTS.split(question) if len(part.split()) >= 3]
+        queries = self.vectorizer.transform(list(map(_search_text, dict.fromkeys((question, *parts)))))
+        similarities = (self.vectors @ queries.T).toarray() / 2
+        scores = np.maximum(similarities[:, 0], 0.85 * similarities.max(axis=1))
+        # A routed topic is a ranking hint. A mistaken or incomplete topic must not hide a public source.
+        preferred = frozenset(sections or ())
+        matches = [
+            (float(score) + (0.04 if passage.section in preferred else 0), passage)
+            for passage, score in zip(self.passages, scores)
+            if passage.section in PUBLIC_REFERENCE_SECTIONS and passage.guide is None
+            and score >= (0.04 if preferred else 0.07)
+        ]
+        matches.sort(key=lambda hit: hit[0], reverse=True)
+        return [passage for _, passage in matches[:limit]]
 
 
 @lru_cache(maxsize=1)
