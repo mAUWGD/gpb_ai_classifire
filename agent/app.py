@@ -8,6 +8,7 @@ from fastapi import FastAPI, Header, HTTPException
 
 from agent.deepseek import DeepSeekGateway
 from agent.entities import extract_entities
+from agent.followup import process_followup
 from agent.generation import (
     answer_faq, answer_from_public_knowledge, draft_for_operator, eligible_public_question, faq_evidence,
 )
@@ -118,6 +119,13 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
     if body.idempotency_key != body.request_id or (idempotency_key is not None and idempotency_key != body.idempotency_key):
         raise HTTPException(status_code=400, detail="Idempotency key must match request_id")
 
+    gateway = getattr(app.state, "deepseek", None)
+    if body.is_clarification_reply:
+        versions = VERSIONS.model_copy(update={
+            "model": gateway.model if gateway is not None else "unavailable", "prompt": "llm-clarification-routing-v1",
+        })
+        return process_followup(body, gateway, versions)
+
     message = {
         "request_id": body.request_id,
         "text": body.text,
@@ -126,7 +134,6 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         "attachments_meta": [attachment.model_dump() for attachment in body.attachments_meta],
     }
     result = _route_message(message)
-    gateway = getattr(app.state, "deepseek", None)
     current_classification = result["classification"] or {}
     faq_topic, grounded = None, None
     usage = Usage()

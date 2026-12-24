@@ -140,6 +140,20 @@ def _result(
     }
 
 
+def assess_safety(safety_text: str, *, toxicity_detector=None, p11_detector=None) -> dict:
+    """Run Safety Gate alone and fail closed if a detector is unavailable."""
+    try:
+        return check_safe(safety_text, toxicity_detector=toxicity_detector, p11_detector=p11_detector)
+    except Exception as error:
+        return {
+            "is_blocked": True,
+            "block_reason": "safety_check_failed",
+            "language": None,
+            "checks": {"safety_error_type": type(error).__name__},
+            "pii_types": ["unknown"],
+        }
+
+
 def process_message(
     message: str | Mapping[str, Any],
     *,
@@ -156,26 +170,7 @@ def process_message(
     """
     normalized = _normalize_message(message)
     safety_text = normalized["safety_text"]
-    try:
-        safety = check_safe(
-            safety_text,
-            toxicity_detector=toxicity_detector,
-            p11_detector=p11_detector,
-        )
-    except Exception as error:
-        return _result(
-            normalized,
-            {
-                "is_blocked": True,
-                "block_reason": "safety_check_failed",
-                "language": None,
-                "checks": {"safety_error_type": type(error).__name__},
-                "pii_types": ["unknown"],
-            },
-            resolution_type="escalated",
-            branch="hitl",
-            reason="safety_check_failed",
-        )
+    safety = assess_safety(safety_text, toxicity_detector=toxicity_detector, p11_detector=p11_detector)
 
     if safety["is_blocked"]:
         return _result(

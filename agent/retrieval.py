@@ -341,7 +341,9 @@ class KnowledgeIndex:
                 break
         return (preferred + hits)[:limit]
 
-    def search_public(self, question: str, sections: tuple[str, ...] | None, limit: int = 12) -> list[Passage]:
+    def search_public(
+        self, question: str, sections: tuple[str, ...] | None, limit: int = 12, *, answer_topic: str | None = None,
+    ) -> list[Passage]:
         if limit <= 0:
             return []
         parts = [part for part in _QUESTION_PARTS.split(question) if len(part.split()) >= 3]
@@ -366,7 +368,13 @@ class KnowledgeIndex:
             for i in self.public_indices if contextual[i] >= minimum_score
         ]
         matches.sort(key=lambda hit: hit[0], reverse=True)
-        return [self.passages[i] for _, i in matches[:limit]]
+        # A topic supplied by the LLM can open its approved customer-facing guides
+        # directly, without running the local FAQ topic classifier a second time.
+        approved = [i for i, passage in enumerate(self.passages)
+                    if answer_topic is not None and passage.answer_topic == answer_topic and not passage.worked_example]
+        approved.sort(key=lambda i: -float(contextual[i]))
+        indices = list(dict.fromkeys([*approved, *(i for _, i in matches)]))
+        return [self.passages[i] for i in indices[:limit]]
 
 
 @lru_cache(maxsize=1)

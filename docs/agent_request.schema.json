@@ -166,6 +166,11 @@
       },
       "title": "History",
       "type": "array"
+    },
+    "is_clarification_reply": {
+      "default": false,
+      "title": "Is Clarification Reply",
+      "type": "boolean"
     }
   },
   "required": [

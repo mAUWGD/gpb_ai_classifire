@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from app.pipeline.contract import AgentRequest
 from app.models import Request
 from app.pipeline.worker import _agent_payload, _load
@@ -23,9 +25,16 @@ def test_payload_without_crm_has_no_client():
     assert AgentRequest.model_validate(_agent_payload(data, None)).client is None
 
 
-def test_worker_loads_every_previous_message_in_chronological_order():
+@pytest.mark.parametrize(("last_author", "previous_decision", "is_clarification_reply"), [
+    ("agent", "clarify", True),
+    ("operator", "clarify", False),
+    ("client", "clarify", False),
+    ("agent", "auto", False),
+])
+def test_worker_loads_every_previous_message_in_chronological_order(last_author, previous_decision, is_clarification_reply):
     history = [SimpleNamespace(id=f"msg-{i}", author="client" if i % 2 == 0 else "agent", text=f"Сообщение {i}")
                for i in range(14)]
+    history[-1].author = last_author
     current = SimpleNamespace(id="latest", author="client", text="Уточнение", created_at=1, attachments_meta=[])
     request = SimpleNamespace(request_id="R", conversation_id="c", message_id=current.id, client_id="client",
                               channel="web_chat", created_at=1)
@@ -41,9 +50,11 @@ def test_worker_loads_every_previous_message_in_chronological_order():
             return SimpleNamespace(all=lambda: [*history, current])
 
         def scalar(self, statement):
-            return "clarify"
+            return previous_decision
 
     data = _load(Session(), request.request_id)
     parsed = AgentRequest.model_validate(_agent_payload(data, None))
     assert [item.text for item in parsed.history] == [message.text for message in history]
-    assert parsed.text == current.text and data["repeat_clarify"]
+    assert parsed.text == current.text
+    assert parsed.is_clarification_reply is is_clarification_reply
+    assert data["repeat_clarify"] is is_clarification_reply

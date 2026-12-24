@@ -100,7 +100,7 @@ def _load(db: Session, request_id: str) -> dict[str, Any]:
         "text": msg.text,
         "attachments_meta": msg.attachments_meta or [],
         "history": history,
-        "repeat_clarify": prev_decision == "clarify",
+        "repeat_clarify": prev_decision == "clarify" and bool(history) and history[-1]["author"] == "agent",
     }
 
 
@@ -123,6 +123,7 @@ def _agent_payload(data: dict[str, Any], crm_ctx) -> dict[str, Any]:
         "attachments_meta": data.get("attachments_meta", []),
         "client": client,
         "history": data["history"],
+        "is_clarification_reply": data.get("repeat_clarify", False),
     }
 
 
