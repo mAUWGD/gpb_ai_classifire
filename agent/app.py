@@ -36,7 +36,9 @@ _PUBLIC_SEARCH_REASONS = {
 }
 
 
-def _reply_for(result: dict, gateway: DeepSeekGateway | None) -> tuple[str | None, Reply | None, Usage, bool]:
+def _reply_for(
+    result: dict, gateway: DeepSeekGateway | None, context: AgentRequest,
+) -> tuple[str | None, Reply | None, Usage, bool]:
     question = result["normalized_text"]
     classification = result["classification"] or {}
     classified_topic = classification.get("subcategory")
@@ -63,13 +65,13 @@ def _reply_for(result: dict, gateway: DeepSeekGateway | None) -> tuple[str | Non
             evidence = [hit for hit in hits if hit.passage.guide == "transfer_limit_setup"]
         if evidence and (not can_search_public or evidence[0].passage.guide is not None):
             faq_gateway = gateway if l1 and can_use_model else None
-            reply, usage = answer_faq(question, evidence, faq_gateway)
+            reply, usage = answer_faq(question, evidence, faq_gateway, context=context)
             return topic, reply, usage, False
 
     if gateway is not None and can_search_public:
         sections = TOPICS_BY_ID[classified_topic].sections if classified_topic in TOPICS_BY_ID else None
         passages = [hit.passage for hit in evidence] + index.search_public(question, sections)
-        reply, usage = answer_from_public_knowledge(question, list(dict.fromkeys(passages)), gateway)
+        reply, usage = answer_from_public_knowledge(question, list(dict.fromkeys(passages)), gateway, context=context)
         return topic, reply, usage, reply is not None
     return None, None, Usage(), False
 
@@ -138,7 +140,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         if previous and previous.author == "client":
             context = _route_message({**message, "text": previous.text})
             if context["first_queue"] == "L1" and not context["requires_hitl_review"]:
-                faq_topic, grounded, usage, public_knowledge = _reply_for(context, gateway)
+                faq_topic, grounded, usage, public_knowledge = _reply_for(context, gateway, body)
                 queried_context = gateway is not None and not context["requires_human_confirmation"] and faq_topic is not None
                 if grounded is not None:
                     result = context
@@ -148,19 +150,28 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
     reason = result["reason"]
     queue = result["first_queue"]
     safety = result["safety"]
-    clarification = result["clarification_question"]
+    clarification = None
     entities = {} if safety["is_blocked"] else extract_entities(body.text, current_classification.get("operation_intent"))
     category = classification.get("category") or "other"
     summary = knowledge.get("subcategory_title", "Обращение требует уточнения или ручной проверки")
     if not body.attachments_meta and not safety["is_blocked"] and not result["requires_hitl_review"]:
         if grounded is None and not queried_context:
-            faq_topic, grounded, usage, public_knowledge = _reply_for(result, gateway)
+            faq_topic, grounded, usage, public_knowledge = _reply_for(result, gateway, body)
         if public_knowledge:
-            queue, reason, clarification = "L1", "public_knowledge_answer", None
+            queue, reason = "L1", "public_knowledge_answer"
         if faq_topic and grounded is not None and queue == "L1":
             topic = TOPICS_BY_ID[faq_topic]
             category, subcategory, summary = topic.category, topic.id, topic.title
     reply = grounded if queue == "L1" and not result["requires_human_confirmation"] else None
+    if (reply is None and gateway is not None and result.get("needs_clarification")
+            and queue == "L2" and not body.attachments_meta and not result["requires_human_confirmation"]
+            and not result["requires_hitl_review"] and not safety["is_blocked"] and not safety.get("pii_types")):
+        clarification, clarification_usage = gateway.clarify(body, reason)
+        usage = Usage(
+            tokens_in=usage.tokens_in + clarification_usage.tokens_in,
+            tokens_out=usage.tokens_out + clarification_usage.tokens_out,
+            cost_usd=usage.cost_usd + clarification_usage.cost_usd,
+        )
 
     return AgentResponse(
         category=category,
@@ -181,7 +192,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         clarify_question=clarification,
         usage=usage,
         versions=VERSIONS if gateway is None else VERSIONS.model_copy(update={
-            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "grounded-rag-deepseek-v8",
+            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "grounded-rag-deepseek-v9",
         }),
         routing=RoutingAdvice(
             first_queue=queue, reason=reason, requires_hitl_review=result["requires_hitl_review"],

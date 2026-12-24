@@ -148,12 +148,12 @@ def test_balance_navigation_is_a_public_answer(agent, text):
     "Сколько денег на балансе?",
     "Какой у меня баланс карты?",
 ])
-def test_missing_balance_gets_self_service_guidance_without_an_amount(agent, text):
+def test_missing_balance_without_llm_goes_to_specialist(agent, text):
     answer = agent.process(payload(text))
     assert answer.reply is None
     assert answer.routing.reason == "account_balance_unavailable"
-    assert decide(answer, None, None, False).branch == "clarify"
-    assert "нет доступа к текущему остатку" in answer.clarify_question
+    assert decide(answer, None, None, False).branch == "l2"
+    assert answer.clarify_question is None
 
 
 @pytest.mark.parametrize(("text", "blocked_reason"), [
@@ -354,7 +354,7 @@ def test_source_verification_rejects_an_unsupported_draft(monkeypatch, wrong_sou
     ("Как я могу вернуть свои деньги?", "L2", "l2"),
     ("Верните мои деньги.", "HITL", "escalated"),
     ("С карты списали деньги, операцию не совершал.", "HITL", "escalated"),
-    ("Добрый день! Ничего не получается. Помогите, пожалуйста.", "L2", "clarify"),
+    ("Добрый день! Ничего не получается. Помогите, пожалуйста.", "L2", "l2"),
 ])
 def test_backend_policy_uses_routing_result(agent, text, queue, branch):
     answer = agent.process(payload(text))

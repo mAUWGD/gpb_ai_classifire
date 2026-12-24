@@ -164,7 +164,6 @@
       "items": {
         "$ref": "#/$defs/HistoryItem"
       },
-      "maxItems": 10,
       "title": "History",
       "type": "array"
     }

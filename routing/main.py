@@ -37,14 +37,6 @@ SUPPORTED_CHANNELS = {
     "messenger",
 }
 
-TOPIC_CLARIFICATION = "Уточните, пожалуйста, какой продукт или сервис не работает и что происходит при попытке им воспользоваться."
-BANKING_CLARIFICATION = "Уточните, пожалуйста, о каком продукте или операции идёт речь и какую информацию вы хотите получить."
-BALANCE_CLARIFICATION = (
-    "У меня нет доступа к текущему остатку. Его можно проверить в приложении банка, выбрав нужную карту или счёт. "
-    "Вам подсказать, где его посмотреть, или сумма в приложении кажется неверной?"
-)
-
-
 def _normalize_message(message: str | Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(message, str):
         payload: dict[str, Any] = {"text": message}
@@ -97,7 +89,6 @@ def _result(
     branch: str,
     reason: str | None,
     classification: dict[str, Any] | None = None,
-    clarification_question: str | None = None,
     work_items: list[dict] | None = None,
 ) -> dict[str, Any]:
     segment = message["client_segment"]
@@ -144,7 +135,8 @@ def _result(
         "branch": branch,
         "response": None,
         "reason": reason,
-        "clarification_question": clarification_question,
+        "needs_clarification": branch == "clarification",
+        "clarification_question": None,
     }
 
 
@@ -267,21 +259,14 @@ def process_message(
         return _result(
             normalized, safety, resolution_type="l2", branch="clarification",
             reason="account_balance_unavailable", classification=classification,
-            clarification_question=BALANCE_CLARIFICATION,
         )
 
     if topic is None:
         if not normalized["attachments_meta"]:
-            question = None
-            if is_unspecified_failure(safety_text):
-                question = TOPIC_CLARIFICATION
-            elif is_banking_information_question(safety_text):
-                question = BANKING_CLARIFICATION
-            if question:
+            if is_unspecified_failure(safety_text) or is_banking_information_question(safety_text):
                 return _result(
                     normalized, safety, resolution_type="l2", branch="clarification",
                     reason="missing_topic_requires_clarification", classification=classification,
-                    clarification_question=question,
                 )
         return _result(
             normalized, safety, resolution_type="escalated", branch="hitl",

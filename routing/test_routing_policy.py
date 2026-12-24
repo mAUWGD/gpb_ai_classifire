@@ -140,7 +140,8 @@ class RoutingPolicyTests(unittest.TestCase):
             result = process_message(text)
             self.assertEqual((result["first_queue"], result["branch"]), ("L2", "clarification"))
             self.assertIsNone(result["classification"]["subcategory"])
-            self.assertTrue(result["clarification_question"])
+            self.assertTrue(result["needs_clarification"])
+            self.assertIsNone(result["clarification_question"])
             self.assertEqual(process_message(text + " Закройте вклад.")["first_queue"], "HITL")
             self.assertEqual(process_message({"text": text, "attachments_meta": ["file.pdf"]})["first_queue"], "HITL")
 
@@ -268,7 +269,8 @@ class RoutingPolicyTests(unittest.TestCase):
         classifier = FixedClassifier("other", "ambiguous")
         result = process_message("Добрый день! Ничего не получается. Помогите, пожалуйста.", classifier=classifier)
         self.assertEqual((result["resolution_type"], result["branch"]), ("l2", "clarification"))
-        self.assertIn("какой продукт или сервис", result["clarification_question"])
+        self.assertTrue(result["needs_clarification"])
+        self.assertIsNone(result["clarification_question"])
         self.assertIsNone(result["response"])
 
     def test_clarification_does_not_override_risk_or_out_of_scope(self):
@@ -286,6 +288,7 @@ class RoutingPolicyTests(unittest.TestCase):
                 result = process_message({"text": text, **fields}, classifier=classifier)
                 self.assertEqual((result["resolution_type"], result["reason"]), ("escalated", expected))
                 self.assertIsNone(result["clarification_question"])
+                self.assertFalse(result["needs_clarification"])
 
     def test_mixed_language_request_to_unblock_is_execution(self):
         text = "Моя card заблокирована. Можете unblock?"

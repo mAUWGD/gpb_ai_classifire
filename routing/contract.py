@@ -31,4 +31,5 @@ class RoutingResult(BaseModel):
     normalized_text: str
     classification: dict | None
     safety: RoutingSafety
-    clarification_question: str | None
+    needs_clarification: bool = False
+    clarification_question: str | None = None

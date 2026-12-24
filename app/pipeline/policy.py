@@ -79,7 +79,7 @@ def decide(
         if agent.subcategory in FINANCIAL_SUBCATEGORIES:
             return Decision("l2", "financial_action", _at_least_high(agent.priority))
         if routing.requires_hitl_review or routing.first_queue == "L2":
-            if agent.needs_clarification and not routing.requires_hitl_review:
+            if agent.needs_clarification and agent.clarify_question and not routing.requires_hitl_review:
                 return _uncertain("uncertain", agent, repeat_clarify)
             return Decision("l2", "agent_l2", agent.priority, reason=routing.reason)
         if (segment in PRIVATE_SEGMENTS or agent.needs_clarification or agent.complexity != "simple"
