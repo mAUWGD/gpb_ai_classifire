@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from routing.information_intent import information_intent
 from routing.knowledge_taxonomy import normalize_topic_text
 
 
@@ -12,6 +13,7 @@ class Excerpt:
     starts_with: str
     ends_with: str | None = None
     faq: bool = False
+    table_column: str | None = None
 
 
 @dataclass(frozen=True)
@@ -19,9 +21,16 @@ class PublicGuide:
     topic: str
     search_text: str
     excerpts: tuple[Excerpt, ...]
+    answer: str | None = None
 
 
 PUBLIC_GUIDES = {
+    "loan_catalog": PublicGuide("loan_rates", "Кредитные продукты банка", (
+        Excerpt("4.1", "| Продукт | Сумма | Срок |", table_column="Продукт"),
+    )),
+    "balance_navigation": PublicGuide("digital_channels", "Где посмотреть баланс карты или счёта", (
+        Excerpt("6.5", "- Просмотр счетов, карт, вкладов и кредитов в едином окне;"),
+    ), answer="Чтобы проверить остаток, откройте приложение банка и выберите нужную карту или счёт в списке продуктов."),
     "sbp_limits": PublicGuide("transfer_security_limits", "Общие лимиты СБП в сутки и в месяц", (
         Excerpt("8", "- Какой лимит на переводы по СБП?", faq=True),
         Excerpt("5.2", "| Операция | Лимит по умолчанию |", "| Один перевод по СБП |"),
@@ -75,6 +84,10 @@ _GUIDE_CONTEXT = {
 
 def guide_for(question: str, topic: str) -> str | None:
     text = normalize_topic_text(question)
+    if topic == "loan_rates" and information_intent(text) == "loan_catalog":
+        return "loan_catalog"
+    if topic == "digital_channels" and information_intent(text) == "balance_navigation":
+        return "balance_navigation"
     if topic == "transfer_security_limits" and _TRANSFER.search(text):
         if _PERSONAL_LIMIT.search(text) or _TRANSFER_CASE.search(text):
             return None

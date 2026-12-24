@@ -6,7 +6,7 @@ import re
 
 from .contract import AgentResponse
 
-POLICY_VERSION = "policy-v3"
+POLICY_VERSION = "policy-v5"
 
 AUTO_MIN_CONFIDENCE = 0.85
 CLARIFY_MIN_CONFIDENCE = 0.5
@@ -15,7 +15,7 @@ LARGE_AMOUNT_RUB = 100_000
 
 AUTO_SUBCATEGORIES = frozenset({"deposit_rate", "card_status", "app_login_help", "transfer_status"})
 KB_AUTO_SUBCATEGORIES = frozenset({
-    "deposit_rates", "loan_payment_schedule", "account_statement", "credit_card_grace_period",
+    "deposit_rates", "loan_rates", "loan_payment_schedule", "account_statement", "credit_card_grace_period",
     "virtual_card", "digital_channels", "support_channels",
     "app_launch_failure", "sms_login_code", "login_error_outage",
     "transfer_security_limits", "card_delivery", "card_reissue", "deposit_insurance",
@@ -85,10 +85,11 @@ def decide(
         if (segment in PRIVATE_SEGMENTS or agent.needs_clarification or agent.complexity != "simple"
                 or len(agent.intents) != 1 or agent.tone == "negative"):
             return Decision("l2", "agent_l1_requires_operator", agent.priority)
-        if (agent.subcategory in KB_AUTO_SUBCATEGORIES and agent.confidence >= AUTO_MIN_CONFIDENCE
+        public_knowledge = routing.answer_origin == "public_knowledge"
+        if ((public_knowledge or agent.subcategory in KB_AUTO_SUBCATEGORIES) and agent.confidence >= AUTO_MIN_CONFIDENCE
                 and agent.reply and agent.reply.sources and agent.reply.grounding >= GROUNDING_MIN
                 and all(_KB_SOURCE.fullmatch(source) for source in agent.reply.sources)):
-            return Decision("auto", "grounded_kb_answer", agent.priority)
+            return Decision("auto", "grounded_public_knowledge" if public_knowledge else "grounded_kb_answer", agent.priority)
         return Decision("l2", "agent_l1_without_grounded_reply", agent.priority)
 
     if agent.subcategory in FINANCIAL_SUBCATEGORIES:

@@ -33,6 +33,7 @@ class RoutingAdvice(BaseModel):
     first_queue: Literal["L1", "L2", "HITL"]
     reason: str = Field(min_length=1, max_length=100, pattern=r"^[a-z][a-z0-9_]*$")
     requires_hitl_review: bool = False
+    answer_origin: Literal["public_knowledge"] | None = None
 
 
 class AgentResponse(BaseModel):

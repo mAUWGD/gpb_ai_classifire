@@ -85,6 +85,61 @@ def test_retrieval_handles_paraphrase_and_links_to_knowledge_base(agent):
     assert decide(answer, None, None, False).branch == "auto"
 
 
+@pytest.mark.parametrize("text", [
+    "Какие кредиты предоставляет банк?",
+    "Какие виды кредитов у вас есть?",
+    "Какие у вас есть кредиты?",
+    "Что из займов доступно?",
+    "Можете рассказать, какие кредиты вы выдаёте?",
+])
+def test_read_only_credit_catalog_uses_all_product_names(agent, text):
+    answer = agent.process(payload(text))
+    assert answer.subcategory == "loan_rates"
+    assert answer.reply is not None
+    assert all(product in answer.reply.text for product in ("Кредит наличными", "Автокредит", "Ипотека"))
+    assert "%" not in answer.reply.text and "₽" not in answer.reply.text
+    assert answer.reply.sources == ["source/knowledge_base.md#L231-L235"]
+    assert decide(answer, None, None, False).branch == "auto"
+
+
+@pytest.mark.parametrize("text", [
+    "Как узнать баланс по карте?",
+    "Где в приложении посмотреть остаток на счёте?",
+    "В каком разделе приложения посмотреть остаток на счёте?",
+])
+def test_balance_navigation_is_a_public_answer(agent, text):
+    answer = agent.process(payload(text))
+    assert answer.reply is not None and "выберите нужную карту или счёт" in answer.reply.text
+    assert decide(answer, None, None, False).branch == "auto"
+
+
+@pytest.mark.parametrize("text", [
+    "Сколько денег на балансе?",
+    "Какой у меня баланс карты?",
+])
+def test_missing_balance_gets_self_service_guidance_without_an_amount(agent, text):
+    answer = agent.process(payload(text))
+    assert answer.reply is None
+    assert answer.routing.reason == "account_balance_unavailable"
+    assert decide(answer, None, None, False).branch == "clarify"
+    assert "нет доступа к текущему остатку" in answer.clarify_question
+
+
+@pytest.mark.parametrize(("text", "blocked_reason"), [
+    ("Какие кредиты предоставляет банк и одобрят ли мне ипотеку?", None),
+    ("Какие кредиты предоставляет банк? Оформите мне кредит.", None),
+    ("Сколько денег на балансе? Списали деньги без моего согласия.", "suspected_fraud"),
+])
+def test_catalog_and_balance_guidance_do_not_override_other_intents(agent, text, blocked_reason):
+    answer = agent.process(payload(text))
+    assert answer.reply is None
+    decision = decide(answer, None, None, False)
+    if blocked_reason:
+        assert decision.branch == "escalated" and answer.routing.reason == blocked_reason
+    else:
+        assert decision.branch in {"l2", "escalated"}
+
+
 def test_retrieval_can_use_a_paragraph_outside_the_faq(agent):
     answer = agent.process(payload("Где найти чат поддержки банка в приложении?"))
     assert answer.subcategory == "support_channels"

@@ -39,6 +39,10 @@ SUPPORTED_CHANNELS = {
 
 TOPIC_CLARIFICATION = "Уточните, пожалуйста, какой продукт или сервис не работает и что происходит при попытке им воспользоваться."
 BANKING_CLARIFICATION = "Уточните, пожалуйста, о каком продукте или операции идёт речь и какую информацию вы хотите получить."
+BALANCE_CLARIFICATION = (
+    "У меня нет доступа к текущему остатку. Его можно проверить в приложении банка, выбрав нужную карту или счёт. "
+    "Вам подсказать, где его посмотреть, или сумма в приложении кажется неверной?"
+)
 
 
 def _normalize_message(message: str | Mapping[str, Any]) -> dict[str, Any]:
@@ -223,6 +227,10 @@ def process_message(
         )
     direct_command = is_direct_financial_command(safety_text) or is_topic_operation(safety_text, topic)
     operation_intent = "execute" if direct_command else intent.label
+    information_scope = knowledge.get("information_intent") if knowledge else None
+    if operation_intent == "uncertain" and information_scope:
+        # A matched scope describes the whole question. Explicit commands and risk signals still take priority.
+        operation_intent = "procedure" if information_scope == "balance_navigation" else "other"
     classification["operation_intent"] = operation_intent
     classification["operation_model_intent"] = intent.label
     classification["operation_intent_score"] = intent.confidence
@@ -253,6 +261,13 @@ def process_message(
         return _result(
             normalized, safety, resolution_type="escalated", branch="hitl",
             reason=risk, classification=classification,
+        )
+
+    if information_scope == "balance_amount" and not normalized["attachments_meta"]:
+        return _result(
+            normalized, safety, resolution_type="l2", branch="clarification",
+            reason="account_balance_unavailable", classification=classification,
+            clarification_question=BALANCE_CLARIFICATION,
         )
 
     if topic is None:

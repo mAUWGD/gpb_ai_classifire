@@ -9,11 +9,13 @@ from pathlib import Path
 
 try:
     from .clean import clean_text
+    from .information_intent import information_intent
     from .knowledge_catalog import CATALOG, DOMAINS
     from .knowledge_matcher import match_topic
     from .routing_policy import has_hardship_context, is_fraud_prevention_question, is_unspecified_failure
 except ImportError:
     from clean import clean_text
+    from information_intent import information_intent
     from knowledge_catalog import CATALOG, DOMAINS
     from knowledge_matcher import match_topic
     from routing_policy import has_hardship_context, is_fraud_prevention_question, is_unspecified_failure
@@ -81,14 +83,18 @@ def classify_knowledge(text: str) -> dict | None:
     text = normalize_topic_text(text)
     if is_unspecified_failure(text):
         return None
-    rule = next((topic for topic in _MATCH_ORDER if all(p.search(text) for p in topic.patterns)), None)
+    scope = information_intent(text)
+    if scope:
+        rule = TOPICS_BY_ID["loan_rates" if scope == "loan_catalog" else "digital_channels"]
+    else:
+        rule = next((topic for topic in _MATCH_ORDER if all(p.search(text) for p in topic.patterns)), None)
     if has_hardship_context(text) and (rule is None or rule.domain == "loans" and rule.id != "credit_holidays"):
         rule = TOPICS_BY_ID["loan_restructuring"]
     if rule and rule.id == "social_engineering" and is_fraud_prevention_question(text):
         rule = TOPICS_BY_ID["transfer_safety"] if "перевод" in text else TOPICS_BY_ID["credentials_safety"]
     topic = rule
     method = "catalog_rule"
-    if rule is None or rule.id in _BROAD_RULES:
+    if rule is None or (not scope and rule.id in _BROAD_RULES):
         match = match_topic(text)
         if match:
             topic_id, score, margin = match
@@ -110,6 +116,7 @@ def classify_knowledge(text: str) -> dict | None:
         "subcategory_title": topic.title,
         "sources": [sections[section].copy() for section in topic.sections],
         "match_method": method,
+        **({"information_intent": scope} if scope else {}),
     }
 
 

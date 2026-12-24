@@ -62,6 +62,25 @@ def test_gateway_network_timeout_fails_closed():
         gateway.close()
 
 
+@pytest.mark.parametrize(("selection", "expected"), [
+    ('{"passage_ids": [1, 0]}', [1, 0]),
+    ('{"passage_ids": []}', []),
+    ('{"passage_ids": [0, 0]}', []),
+    ('{"passage_ids": [false]}', []),
+    ('{"passage_ids": [2]}', []),
+    ('{"passage_ids": [0], "answer": "add an unsupported claim"}', []),
+])
+def test_public_selection_rejects_bad_ids_and_generated_text(selection, expected):
+    transport = httpx.MockTransport(lambda request: completion(selection))
+    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=transport)
+    try:
+        ids, usage = gateway.select_public("Публичный вопрос", ["Справка А", "Справка Б"])
+    finally:
+        gateway.close()
+    assert ids == expected
+    assert usage.tokens_out == 5
+
+
 def test_gateway_does_not_wait_indefinitely_for_keepalive(monkeypatch):
     class KeepAlive(httpx.SyncByteStream):
         def __iter__(self):
@@ -105,6 +124,8 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
         risky = process(service, "С карты списали деньги, операцию не совершал.", "R-2")
         private = process(service, question, "R-3", client={"segment": "private", "tenure_months": 2})
         failed = process(service, question, "R-4")
+        catalog = process(service, "Какие кредиты предлагает банк?", "R-5")
+        balance_help = process(service, "Как посмотреть баланс карты?", "R-6")
 
     assert len(sent) == 2 and all(set(x) == {"question", "passages"} for x in sent)
     assert grounded.reply is not None
@@ -115,3 +136,62 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     assert decide(risky, None, None, False).branch == "escalated"
     assert private.reply is None and private.operator_draft is not None
     assert failed.reply is None and decide(failed, None, None, False).branch == "l2"
+    assert catalog.reply is not None and "Кредит наличными" in catalog.reply.text
+    assert balance_help.reply is not None and "выберите нужную карту" in balance_help.reply.text
+    assert all(answer.usage.tokens_in == 0 for answer in (catalog, balance_help))
+
+
+def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
+    outbound_questions = []
+    checked_questions = []
+    selected_texts = []
+    valid_answers = {
+        "Что означает ПСК в кредитном договоре?": ("Полная стоимость кредита (ПСК)",),
+        "Какие документы нужны для заявки на ипотеку?": ("Документ, удостоверяющий личность",),
+        "Как работает оплата по QR-коду?": ("Оплата по QR-коду через СБП позволяет",),
+    }
+
+    def handle(request):
+        body = json.loads(request.content)
+        data = json.loads(body["messages"][1]["content"])
+        if '"fully_supported"' in body["messages"][0]["content"]:
+            checked_questions.append(data["question"])
+            assert [passage["text"] for passage in data["passages"]] == selected_texts
+            return completion(json.dumps({"fully_supported": data["question"] in valid_answers}))
+        assert '"passage_ids"' in body["messages"][0]["content"]
+        outbound_questions.append(data["question"])
+        prefixes = valid_answers.get(data["question"], ())
+        if "посольство" in data["question"]:
+            prefixes = ("Документ, удостоверяющий личность",)
+        matches = [p for p in data["passages"] if any(prefix in p["text"] for prefix in prefixes)]
+        if prefixes:
+            assert matches, data
+        selected_texts[:] = [p["text"] for p in matches]
+        return completion(json.dumps({"passage_ids": [p["id"] for p in matches]}))
+
+    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+
+    def process(service, message, rid, **context):
+        response = service.post("/v1/process", json={
+            "request_id": rid, "trace_id": rid, "conversation_id": "c-test", "idempotency_key": rid,
+            "text": message, "channel": "app_chat", **context,
+        })
+        return AgentResponse.model_validate(response.raise_for_status().json())
+
+    with TestClient(app) as service:
+        for i, question in enumerate(valid_answers):
+            answer = process(service, question, f"public-{i}")
+            assert answer.reply and answer.reply.text == "\n\n".join(selected_texts)
+            assert answer.routing.answer_origin == "public_knowledge"
+            assert decide(answer, None, None, False).rule == "grounded_public_knowledge"
+
+        unknown = process(service, "Какие документы нужны для заявки на ипотеку через посольство?", "unknown")
+        risk = process(service, "Что означает ПСК? Я не совершал списание.", "fraud")
+        personal = process(service, "Какие документы приложены к моей заявке на ипотеку?", "personal")
+        private = process(service, next(iter(valid_answers)), "private", client={"segment": "private", "tenure_months": 2})
+
+    assert outbound_questions == [*valid_answers, "Какие документы нужны для заявки на ипотеку через посольство?"]
+    assert checked_questions == outbound_questions
+    assert all(answer.reply is None for answer in (unknown, risk, personal, private))
+    assert decide(risk, None, None, False).branch == "escalated"

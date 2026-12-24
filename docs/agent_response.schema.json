@@ -51,6 +51,22 @@
           "default": false,
           "title": "Requires Hitl Review",
           "type": "boolean"
+        },
+        "answer_origin": {
+          "anyOf": [
+            {
+              "const": "public_knowledge",
+              "enum": [
+                "public_knowledge"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Answer Origin"
         }
       },
       "required": [

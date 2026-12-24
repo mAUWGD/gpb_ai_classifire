@@ -30,6 +30,15 @@ PUBLIC_PARAGRAPHS = {
         "support_channels", "Где найти чат поддержки банка и как связаться с поддержкой в приложении?",
     ),
 }
+# These sections contain customer-facing documentation. Internal operating
+# procedures, regulatory guidance and worked examples may not be sent to a model.
+PUBLIC_REFERENCE_SECTIONS = frozenset({
+    "2.1", "2.2", "2.3", "2.6", "2.7", "2.8",
+    "3.1", "3.2", "3.3", "3.4", "3.6", "3.7",
+    "4.1", "4.2", "4.3", "4.6", "4.7",
+    "5.1", "5.2", "5.3", "5.6", "5.7", "5.8",
+    "6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8",
+})
 _HEADING = re.compile(r"^#{2,4}\s+(\d+(?:\.\d+)*)\.\s+(.+)$")
 _DEPOSIT_QUERY_FORMS = re.compile(r"\bставк\w*\b|\bвклад\w*\b|\bдепозит\w*\b")
 
@@ -80,27 +89,35 @@ def outside_public_faq(question: str, topic: str | None = None) -> bool:
     guide = guide_for(text, topic) if topic in GUIDE_TOPICS else None
     if re.search(r"\bизменить\b", text) and guide != "transfer_limit_setup":
         return True
-    if topic in GUIDE_TOPICS:
-        return guide is None
+    if guide is not None:
+        return False
+    if topic in GUIDE_TOPICS and topic not in _ANSWER_PATTERNS:
+        return True
     if topic in _TECH_SUPPORT:
         problems = {name for name in _TECH_SUPPORT if all(p.search(text) for p in _ANSWER_PATTERNS[name])}
         return problems != {topic}
     if _SYMPTOMS.search(text):
         return True
-    missing = _MISSING_FROM_PUBLIC_FAQ.get(topic)
-    if missing and missing.search(text):
+    if needs_nonpublic_information(text, topic):
         return True
     if topic == "deposit_rates":
         return bool(_OTHER_DEPOSIT_QUESTIONS.search(text))
-    return bool(topic == "loan_payment_schedule" and _PERSONAL_PAYMENT.search(text)
-                and not _PAYMENT_SELF_SERVICE.search(text))
+    return False
+
+
+def needs_nonpublic_information(normalized_text: str, topic: str | None) -> bool:
+    missing = _MISSING_FROM_PUBLIC_FAQ.get(topic)
+    if missing and missing.search(normalized_text):
+        return True
+    return bool(topic == "loan_payment_schedule" and _PERSONAL_PAYMENT.search(normalized_text)
+                and not _PAYMENT_SELF_SERVICE.search(normalized_text))
 
 
 def matching_answer_topic(question: str) -> str | None:
     """Find one supported public FAQ intent with both product and question evidence."""
     text = normalize_topic_text(question)
     found = {topic for topic, patterns in _ANSWER_PATTERNS.items() if all(pattern.search(text) for pattern in patterns)}
-    found.update(GUIDE_TOPICS)
+    found.update(topic for topic in GUIDE_TOPICS if guide_for(text, topic) is not None)
     eligible = {topic for topic in found if not outside_public_faq(text, topic)}
     return next(iter(eligible)) if len(eligible) == 1 else None
 
@@ -157,7 +174,12 @@ def _assemble_guide(key: str, guide: PublicGuide, lines: dict[tuple[str, str], i
         if start is None:
             return None
         end = start
-        if excerpt.ends_with is not None:
+        if excerpt.table_column:
+            for line_number, line in enumerate(document[start - 1:], start):
+                if not line.strip().startswith("|"):
+                    break
+                end = line_number
+        elif excerpt.ends_with is not None:
             end = next((n for (section, line), n in lines.items()
                         if section == excerpt.section and n >= start and line.startswith(excerpt.ends_with)), None)
             if end is None:
@@ -165,11 +187,20 @@ def _assemble_guide(key: str, guide: PublicGuide, lines: dict[tuple[str, str], i
         text = "\n".join(line.strip() for line in document[start - 1:end])
         if excerpt.faq:
             text = text.partition(" — ")[2]
+        if excerpt.table_column:
+            rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in text.splitlines()]
+            if len(rows) < 3 or excerpt.table_column not in rows[0] or any(len(row) != len(rows[0]) for row in rows):
+                return None
+            column = rows[0].index(excerpt.table_column)
+            items = [row[column] for row in rows[2:] if row[column]]
+            if not items:
+                return None
+            text = guide.search_text + "\n\n" + "\n".join(f"• {item}" for item in items)
         if not text:
             return None
         fragments.append(text)
         sources.append(f"source/knowledge_base.md#L{start}" + (f"-L{end}" if end > start else ""))
-    return Passage(guide.excerpts[0].section, sources[0], "\n\n".join(fragments), guide.search_text,
+    return Passage(guide.excerpts[0].section, sources[0], guide.answer or "\n\n".join(fragments), guide.search_text,
                    guide.topic, tuple(sources[1:]), key)
 
 
@@ -261,6 +292,21 @@ class KnowledgeIndex:
             if len(hits) == limit and (preferred or not approved):
                 break
         return (preferred + hits)[:limit]
+
+    def search_public(self, question: str, sections: tuple[str, ...] | None, limit: int = 5) -> list[Passage]:
+        allowed = PUBLIC_REFERENCE_SECTIONS if sections is None else PUBLIC_REFERENCE_SECTIONS.intersection(sections)
+        if not allowed:
+            return []
+        query = self.vectorizer.transform([_search_text(question)])
+        scores = (self.vectors @ query.T).toarray().ravel() / 2
+        ranked = np.argsort(-scores, kind="stable")
+        # A recognized topic bounds retrieval. An unresolved topic also needs a lexical match.
+        return [
+            self.passages[i]
+            for i in ranked
+            if self.passages[i].section in allowed and self.passages[i].guide is None
+            and (sections is not None or scores[i] >= 0.15)
+        ][:limit]
 
 
 @lru_cache(maxsize=1)

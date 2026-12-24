@@ -8,7 +8,9 @@ from fastapi import FastAPI, Header, HTTPException
 
 from agent.deepseek import DeepSeekGateway
 from agent.entities import extract_entities
-from agent.generation import check_grounded_reply, draft_for_operator
+from agent.generation import (
+    answer_faq, answer_from_public_knowledge, draft_for_operator, eligible_public_question, faq_evidence,
+)
 from agent.retrieval import ANSWER_TOPICS, load_knowledge_index, matching_answer_topic
 from agent.routing_client import RoutingClient, RoutingUnavailable
 from app.pipeline.contract import AgentRequest, AgentResponse, Reply, RoutingAdvice, Usage, Versions
@@ -17,7 +19,7 @@ from routing.main import process_message
 from routing.runtime import load_routing_models
 
 
-VERSIONS = Versions(model="local-routing-v6", prompt="extractive-rag-stub-v4", taxonomy="knowledge-base-89")
+VERSIONS = Versions(model="local-routing-v7", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
 _CONTEXT_QUESTION = re.compile(
     r"(?:а\s+)?(?:где (?:именно|это (?:найти|посмотреть)|е[её] (?:найти|скачать)|его (?:найти|посмотреть))|"
     r"в каком разделе(?: приложения)?|как (?:это сделать|е[её] скачать|его посмотреть))[?.! ]*",
@@ -29,17 +31,29 @@ _CONTEXT_REASONS = {
 }
 
 
-def _reply_for(result: dict, gateway: DeepSeekGateway | None) -> tuple[str | None, Reply | None, Usage]:
+def _reply_for(result: dict, gateway: DeepSeekGateway | None) -> tuple[str | None, Reply | None, Usage, bool]:
     question = result["normalized_text"]
     classification = result["classification"] or {}
     topic = matching_answer_topic(question) or classification.get("subcategory")
-    if topic not in ANSWER_TOPICS:
-        return None, None, Usage()
-    hits = load_knowledge_index().search(question, topic, TOPICS_BY_ID[topic].sections)
-    if result["first_queue"] != "L1" or result["requires_human_confirmation"]:
-        gateway = None
-    reply, usage = check_grounded_reply(question, hits, topic, gateway)
-    return topic, reply, usage
+    sections = TOPICS_BY_ID[topic].sections if topic in TOPICS_BY_ID else None
+    index = load_knowledge_index()
+    l1 = result["first_queue"] == "L1"
+    if topic in ANSWER_TOPICS:
+        evidence = faq_evidence(question, index.search(question, topic, sections), topic)
+        if evidence:
+            faq_gateway = gateway if l1 and not result["requires_human_confirmation"] else None
+            reply, usage = answer_faq(question, evidence, faq_gateway)
+            return topic, reply, usage, False
+
+    if (gateway is not None and (l1 or result["reason"] == "missing_topic_requires_clarification")
+            and not result["requires_human_confirmation"] and not result["requires_hitl_review"]
+            and not result["safety"]["is_blocked"] and not result["safety"].get("pii_types")
+            and classification.get("operation_intent") in {"other", "procedure"}
+            and eligible_public_question(question, topic)):
+        passages = index.search_public(question, sections)
+        reply, usage = answer_from_public_knowledge(question, passages, gateway)
+        return topic, reply, usage, reply is not None
+    return None, None, Usage(), False
 
 
 @asynccontextmanager
@@ -96,6 +110,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
     current_classification = result["classification"] or {}
     faq_topic, grounded = None, None
     usage = Usage()
+    public_knowledge = False
     queried_context = False
     if (body.history and not body.attachments_meta and not result["safety"]["is_blocked"]
             and result["reason"] in _CONTEXT_REASONS
@@ -105,7 +120,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         if previous and previous.author == "client":
             context = _route_message({**message, "text": previous.text})
             if context["first_queue"] == "L1" and not context["requires_hitl_review"]:
-                faq_topic, grounded, usage = _reply_for(context, gateway)
+                faq_topic, grounded, usage, public_knowledge = _reply_for(context, gateway)
                 queried_context = gateway is not None and not context["requires_human_confirmation"] and faq_topic is not None
                 if grounded is not None:
                     result = context
@@ -121,7 +136,9 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
     summary = knowledge.get("subcategory_title", "Обращение требует уточнения или ручной проверки")
     if not body.attachments_meta and not safety["is_blocked"] and not result["requires_hitl_review"]:
         if grounded is None and not queried_context:
-            faq_topic, grounded, usage = _reply_for(result, gateway)
+            faq_topic, grounded, usage, public_knowledge = _reply_for(result, gateway)
+        if public_knowledge:
+            queue, reason, clarification = "L1", "public_knowledge_answer", None
         if faq_topic and grounded is not None and queue == "L1":
             topic = TOPICS_BY_ID[faq_topic]
             category, subcategory, summary = topic.category, topic.id, topic.title
@@ -146,7 +163,10 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
         clarify_question=clarification,
         usage=usage,
         versions=VERSIONS if gateway is None else VERSIONS.model_copy(update={
-            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "extractive-rag-deepseek-v3",
+            "model": f"{VERSIONS.model}/{gateway.model}", "prompt": "extractive-rag-deepseek-v5",
         }),
-        routing=RoutingAdvice(first_queue=queue, reason=reason, requires_hitl_review=result["requires_hitl_review"]),
+        routing=RoutingAdvice(
+            first_queue=queue, reason=reason, requires_hitl_review=result["requires_hitl_review"],
+            answer_origin="public_knowledge" if public_knowledge else None,
+        ),
     )
