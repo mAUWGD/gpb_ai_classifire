@@ -22,17 +22,32 @@ const services = [
 export function TransfersPage() {
   const [tab, setTab] = useState('person')
   const [recipient, setRecipient] = useState('')
+  const [account, setAccount] = useState('')
+  const [serviceId, setServiceId] = useState('')
   const [amount, setAmount] = useState('')
   const [comment, setComment] = useState('')
   const [done, setDone] = useState(null)
 
-  const submit = (event) => {
-    event.preventDefault()
-    if (!recipient.trim() || !amount.trim()) return
-    setDone({ recipient: recipient.trim(), amount: amount.trim() })
+  const selectedService = services.find((service) => service.id === serviceId)
+  const amountText = amount.trim()
+  const numericAmount = Number(amountText.replace(',', '.'))
+  const validAmount = /^\d+(?:[.,]\d{1,2})?$/.test(amountText) && Number.isFinite(numericAmount) && numericAmount > 0
+  const validRecipient = tab === 'services' ? !!selectedService : !!recipient.trim()
+  const canSubmit = validAmount && validRecipient && (tab !== 'requisites' || /^\d{20}$/.test(account.trim()))
+
+  const resetForm = () => {
     setRecipient('')
+    setAccount('')
+    setServiceId('')
     setAmount('')
     setComment('')
+  }
+
+  const submit = (event) => {
+    event.preventDefault()
+    if (!canSubmit) return
+    setDone({ recipient: tab === 'services' ? selectedService.name : recipient.trim(), amount: amountText })
+    resetForm()
   }
 
   return (
@@ -43,8 +58,10 @@ export function TransfersPage() {
             key={item.id}
             className={`tabbar__tab${tab === item.id ? ' tabbar__tab--active' : ''}`}
             onClick={() => {
+              if (item.id === tab) return
               setTab(item.id)
               setDone(null)
+              resetForm()
             }}
           >
             {item.icon}
@@ -96,8 +113,8 @@ export function TransfersPage() {
                   <button
                     type="button"
                     key={s.id}
-                    className={`recipient${recipient === s.name ? ' recipient--active' : ''}`}
-                    onClick={() => setRecipient(s.name)}
+                    className={`recipient${serviceId === s.id ? ' recipient--active' : ''}`}
+                    onClick={() => setServiceId(s.id)}
                   >
                     <span className="recipient__avatar">
                       <Receipt size={18} />
@@ -120,14 +137,15 @@ export function TransfersPage() {
               <input
                 id="account"
                 className="field__input"
+                inputMode="numeric"
                 placeholder="20-значный номер счёта"
-                value={recipient}
-                onChange={(event) => setRecipient(event.target.value)}
+                value={account}
+                onChange={(event) => setAccount(event.target.value)}
               />
             </div>
           )}
 
-          <div className="field">
+          {tab !== 'services' && <div className="field">
             <label className="field__label" htmlFor="recipient">
               {tab === 'requisites' ? 'Получатель' : 'Имя получателя'}
             </label>
@@ -138,7 +156,7 @@ export function TransfersPage() {
               value={recipient}
               onChange={(event) => setRecipient(event.target.value)}
             />
-          </div>
+          </div>}
 
           <div className="field">
             <label className="field__label" htmlFor="amount">
@@ -168,7 +186,7 @@ export function TransfersPage() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-            <button className="btn btn--primary" type="submit" disabled={!recipient.trim() || !amount.trim()}>
+            <button className="btn btn--primary" type="submit" disabled={!canSubmit}>
               <Send size={18} /> Перевести
             </button>
             <span style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
