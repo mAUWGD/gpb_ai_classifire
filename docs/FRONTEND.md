@@ -89,6 +89,8 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 
 Заголовок `Authorization: Bearer <token>`. Права проверяет бэкенд, фронт только скрывает кнопки.
 
+В Swagger UI (`/docs`) нажмите **Authorize**, вставьте токен без префикса `Bearer` и подтвердите. Swagger добавит заголовок к защищённым операциям и в сгенерированный cURL.
+
 - `GET /v1/tickets?queue=l2&status=&priority=&limit=50` → `{ items }`, сортировка по приоритету, затем по времени. Поля: `ticket_id`, `conversation_id`, `request_id`, `priority`, `status`, `category`, `subcategory`, `reason`, `summary` (маскированное), `assignee`, `sla_due_at`, `sla_breached`, `created_at`.
 - `GET /v1/tickets/{ticket_id}`: те же поля плюс `messages` (весь тред), `events` (история) и `agent_context`. Каждый элемент `agent_context` содержит `request_id`, `message_id` входящего сообщения, `entities` и `operator_draft` (`{text, sources, grounding}` или `null`). Сущности и черновики отображаются рядом с соответствующим сообщением. Отправка черновика требует явного ответа оператора.
 - `POST /v1/tickets/{ticket_id}/reply`: `{ "text": "...", "close": false }`, ответ `202`. Сообщение попадает клиенту в тред. `close: true` закрывает тикет.

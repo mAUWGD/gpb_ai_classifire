@@ -8,7 +8,8 @@ import hmac
 import json
 from dataclasses import dataclass
 
-from fastapi import Depends, Header
+from fastapi import Depends, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,11 @@ class Operator:
 
 
 _STATIC_TOKENS: dict[str, dict] = json.loads(OPERATOR_TOKENS)
+_BEARER = HTTPBearer(
+    scheme_name="BearerAuth",
+    description="Введите токен без префикса Bearer.",
+    auto_error=False,
+)
 
 
 def hash_token(token: str) -> str:
@@ -33,12 +39,12 @@ def hash_token(token: str) -> str:
 
 
 def current_operator(
-    authorization: str | None = Header(default=None),
+    credentials: HTTPAuthorizationCredentials | None = Security(_BEARER),
     db: Session = Depends(get_session),
 ) -> Operator:
-    if not authorization or not authorization.startswith("Bearer "):
+    token = credentials.credentials.strip() if credentials else ""
+    if not token:
         raise ApiError(401, "unauthorized", "Нужен заголовок Authorization: Bearer <token>")
-    token = authorization[len("Bearer "):].strip()
 
     if ADMIN_BOOTSTRAP_TOKEN and hmac.compare_digest(token, ADMIN_BOOTSTRAP_TOKEN):
         return Operator(name="bootstrap", role="admin", user_id="bootstrap")
