@@ -6,7 +6,8 @@ from agent.deepseek import FollowupClassification
 from app.pipeline.contract import AgentRequest, Reply, Usage
 from app.pipeline.public_terms import RATE_CLARIFICATION
 from routing.clean import clean_text
-from routing.knowledge_taxonomy import KNOWLEDGE_PATH, TOPICS_BY_ID
+from routing.knowledge_documents import load_knowledge
+from routing.knowledge_taxonomy import TOPICS_BY_ID
 from routing.main import assess_safety
 from routing.routing_policy import (
     KNOWLEDGE_RISKS, depends_on_attachment, is_complaint_guidance,
@@ -43,7 +44,7 @@ def _named_deposit(body: AgentRequest, text: str) -> Reply | None:
     name = re.fullmatch(r"(?:(?:по )?(?:вклад[уеа]?|депозит[уеа]?) )?[«\"]?([а-яё -]+)[»\"]?[.!?]*", text, re.I)
     if not name:
         return None
-    lines = KNOWLEDGE_PATH.read_text(encoding="utf-8").splitlines()
+    lines = load_knowledge().text.splitlines()
     header = "| Вклад | Срок | Ставка, годовых | Пополнение | Снятие |"
     if header not in lines:
         return None
@@ -58,7 +59,7 @@ def _named_deposit(body: AgentRequest, text: str) -> Reply | None:
         if note is None:
             return None
         return Reply(text=f"Вклад {cells[0]} на срок {cells[1]} — {cells[2]} годовых. {lines[note]}",
-                     sources=[f"source/knowledge_base.md#L{start+1}-L{i+1}", f"source/knowledge_base.md#L{note+1}"],
+                     sources=[f"source/knowledge#L{start+1}-L{i+1}", f"source/knowledge#L{note+1}"],
                      grounding=1)
     return None
 

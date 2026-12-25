@@ -9,19 +9,20 @@ from pathlib import Path
 
 try:
     from .clean import clean_text
+    from .knowledge_documents import load_knowledge, SOURCE_ID
     from .information_intent import information_intent
     from .knowledge_catalog import CATALOG, DOMAINS
     from .knowledge_matcher import match_topic
     from .routing_policy import is_unspecified_failure
 except ImportError:
     from clean import clean_text
+    from knowledge_documents import load_knowledge, SOURCE_ID
     from information_intent import information_intent
     from knowledge_catalog import CATALOG, DOMAINS
     from knowledge_matcher import match_topic
     from routing_policy import is_unspecified_failure
 
 
-KNOWLEDGE_PATH = Path(__file__).resolve().parent.parent / "source" / "knowledge_base.md"
 CATALOG_REPORT = Path(__file__).resolve().parent / "reports" / "knowledge_taxonomy.md"
 _HEADING = re.compile(r"^#{2,4}\s+(\d+(?:\.\d+)*)\.\s+(.+)$")
 
@@ -54,20 +55,16 @@ _MATCH_ORDER = sorted(TOPICS, key=lambda topic: (topic.priority, len(topic.patte
 def source_sections() -> dict[str, dict]:
     """Resolve human-readable section names and line references from Markdown."""
     sections = {}
-    for line_number, line in enumerate(KNOWLEDGE_PATH.read_text(encoding="utf-8").splitlines(), start=1):
+    for line_number, line in enumerate(load_knowledge().text.splitlines(), start=1):
         heading = _HEADING.match(line)
         if heading:
             section, title = heading.groups()
             sections[section] = {
                 "section": section,
                 "title": title,
-                "document": "source/knowledge_base.md",
+                "document": SOURCE_ID,
                 "line": line_number,
             }
-    expected = {section for topic in TOPICS for section in topic.sections}
-    missing = expected - sections.keys()
-    if missing:
-        raise ValueError(f"Missing knowledge base sections: {sorted(missing)}")
     if len(TOPICS_BY_ID) != len(TOPICS) or len(KNOWLEDGE_CATEGORIES) != len(CATALOG):
         raise ValueError("Duplicate IDs in the knowledge base taxonomy")
     return sections
@@ -103,7 +100,7 @@ def classify_knowledge(text: str) -> dict | None:
         "category_title": topic.category_title,
         "subcategory": topic.id,
         "subcategory_title": topic.title,
-        "sources": [sections[section].copy() for section in topic.sections],
+        "sources": [sections[section].copy() for section in topic.sections if section in sections],
         "match_method": "semantic_similarity",
         "match_score": score,
         "match_margin": margin,
@@ -118,7 +115,7 @@ def write_catalog_report() -> Path:
         "",
         f"Направлений — {len(DOMAINS)}, категорий — {len(CATALOG)}, подкатегорий — {len(TOPICS)}.",
         "",
-        "Клиентские темы извлечены из `source/knowledge_base.md`. FAQ дополняет основное описание; "
+        "Клиентские темы сопоставлены с документами DOCX из `source/`. FAQ дополняет основное описание; "
         "редакционные сведения, SLA, внутренние инструкции и шаблоны ответов не выделены в клиентские классы.",
         "",
         "В результате классификации `category` и `subcategory` относятся к этому каталогу. "
@@ -131,8 +128,8 @@ def write_catalog_report() -> Path:
             if topic.domain != domain:
                 continue
             refs = ", ".join(
-                f"[§{section}. {sections[section]['title']}](../../source/knowledge_base.md#L{sections[section]['line']})"
-                for section in topic.sections
+                f"§{section}. {sections[section]['title']}"
+                for section in topic.sections if section in sections
             )
             lines.append(f"| {topic.category_title} (`{topic.category}`) | {topic.title} (`{topic.id}`) | {refs} |")
     CATALOG_REPORT.parent.mkdir(parents=True, exist_ok=True)

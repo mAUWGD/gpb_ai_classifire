@@ -11,7 +11,8 @@ from time import monotonic
 import numpy as np
 
 from agent.retrieval import Passage, load_knowledge_index
-from routing.knowledge_taxonomy import KNOWLEDGE_PATH, TOPICS_BY_ID, normalize_topic_text
+from routing.knowledge_documents import load_knowledge
+from routing.knowledge_taxonomy import TOPICS_BY_ID, normalize_topic_text
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ def tokens(text):
 
 @lru_cache(maxsize=1)
 def document():
-    return KNOWLEDGE_PATH.read_text(encoding="utf-8").splitlines()
+    return load_knowledge().text.splitlines()
 
 
 @lru_cache(maxsize=1)
@@ -53,7 +54,7 @@ def structured_tables():
                     continue
                 block = "\n".join(lines[start:i])
                 intro = next((lines[j] for j in range(start - 1, max(-1, start - 4), -1) if lines[j].strip()), "")
-                tables.append(Passage(section, f"source/knowledge_base.md#L{start + 1}-L{i}",
+                tables.append(Passage(section, f"source/knowledge#L{start + 1}-L{i}",
                                       block, intro + "\n" + block))
             continue
         i += 1
@@ -61,25 +62,23 @@ def structured_tables():
 
 
 def metadata():
-    header = "\n".join(document()[:16])
-    version = re.search(r"Редакция\s+([\d.]+)", header, re.I)
-    effective = re.search(r"вступает в силу с (\d{2})\.(\d{2})\.(\d{4})", header, re.I)
-    if not version or not effective:
+    knowledge = load_knowledge()
+    if not knowledge.edition or not knowledge.effective:
         raise ValueError("Unknown knowledge document version/date")
-    d, m, y = map(int, effective.groups())
-    return version[1], date(y, m, d)
+    d, m, y = map(int, knowledge.effective.split("."))
+    return knowledge.edition, date(y, m, d)
 
 
 def line_source(prefix):
     """Resolve an exact source line and its original contents."""
     for i, line in enumerate(document(), 1):
         if line.startswith(prefix):
-            return f"source/knowledge_base.md#L{i}", line
+            return f"source/knowledge#L{i}", line
     raise ValueError("Knowledge condition missing")
 
 
 def source_text(source: str):
-    match = re.fullmatch(r"source/knowledge_base\.md#L(\d+)(?:-L(\d+))?", source)
+    match = re.fullmatch(r"source/knowledge#L(\d+)(?:-L(\d+))?", source)
     if not match:
         raise ValueError("Unknown document reference")
     start, end = int(match[1]), int(match[2] or match[1])
@@ -100,7 +99,7 @@ def table_rows(header):
         values = [cell.strip() for cell in lines[i].strip("|").split("|")]
         if len(values) != len(columns):
             raise ValueError("Malformed tariff table")
-        yield dict(zip(columns, values)), f"source/knowledge_base.md#L{start + 1}-L{i + 1}"
+        yield dict(zip(columns, values)), f"source/knowledge#L{start + 1}-L{i + 1}"
 
 
 class HybridSearch:

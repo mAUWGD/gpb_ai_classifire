@@ -13,10 +13,11 @@ docker info
 docker compose version
 py -3 --version
 openssl version
-Get-Item .\docker-compose.yml, .\source\knowledge_base.md
+Get-Item .\docker-compose.yml
+Get-ChildItem .\source -Filter *.docx
 ```
 
-В `docker info` должна появиться секция **Server**. Используйте актуальный Docker Compose V2. База знаний уже есть в архиве. Если проект клонирован из GitHub, добавьте предоставленный файл как `source/knowledge_base.md` перед запуском.
+В `docker info` должна появиться секция **Server**. Используйте актуальный Docker Compose V2. Перед запуском положите предоставленные файлы DOCX в папку `source/`. Конвертировать их вручную не нужно. Если папка пуста, агент и маршрутизатор не запустятся. При замене документов перезапустите агент, маршрутизатор, API и воркер.
 
 Если OpenSSL установлен вместе с Git for Windows, но его команда не найдена, проверьте типичный путь и добавьте его для текущего терминала:
 
@@ -114,7 +115,7 @@ docker compose stop
 | Симптом | Что проверить |
 |---|---|
 | Ошибка `dockerDesktopLinuxEngine` или `npipe` | Откройте Docker Desktop и дождитесь, пока `docker info` покажет **Server**. Если Docker Desktop завис, полностью закройте его, выполните `wsl --shutdown` и запустите снова. Эта команда завершит все работающие дистрибутивы WSL. |
-| `bind source path does not exist` | Убедитесь, что вы в папке с `docker-compose.yml`, что присутствует `source/knowledge_base.md` и что скрипт создал файлы в `.local-auth/tls`. |
+| `bind source path does not exist` | Убедитесь, что вы в папке с `docker-compose.yml`, что папка `source/` содержит исходные файлы DOCX и что скрипт создал файлы в `.local-auth/tls`. |
 | Порт 5173 или 8000 занят | Остановите предыдущий экземпляр проекта командой `docker compose stop` из его папки. Если на 5173 запущен Vite, остановите его в соответствующем терминале. |
 | `no space left on device` | Проверьте свободное место на диске, где Docker Desktop хранит образы и данные. Для сборки модели потребуется свободное место сверх размера ZIP. |
 | Сервис `routing` или `agent` не готов | Проверьте `docker compose logs --tail 80 routing agent`, наличие базы знаний и успешность скачивания модели при сборке. |

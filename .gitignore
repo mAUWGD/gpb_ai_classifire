@@ -7,7 +7,7 @@ __pycache__/
 !.env.example
 bank_support_dataset.csv
 bank_support_dataset.jsonl
-/source/knowledge_base.md
+/source/*.docx
 /routing/benchmarks/
 /routing/reports/
 /routing/models/*

@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent.app import app
+from agent.evidence import source_text
 from agent.deepseek import ComposedAnswer, DeepSeekGateway
 from app.pipeline.contract import AgentResponse
 from app.pipeline.policy import decide
@@ -32,7 +33,7 @@ def review(data, ids, *, reject=False, classified_type="final_answer"):
     ('{"answer": "Текст", "passage_ids": [0, 0]}', "stop", None),
     ('{"answer": "Текст", "passage_ids": []}', "stop", None),
     ('{"answer": " ", "passage_ids": [0]}', "stop", None),
-    ('{"answer": "См. source/knowledge_base.md#L1", "passage_ids": [0]}', "stop", None),
+    ('{"answer": "См. source/knowledge#L1", "passage_ids": [0]}', "stop", None),
     ('{"answer": "См. [1]", "passage_ids": [0]}', "stop", None),
     ('{"answer": "См. https://example.com", "passage_ids": [0]}', "stop", None),
     ('{"answer": "Этих сведений во фрагментах нет.", "passage_ids": [0]}', "stop", None),
@@ -209,7 +210,7 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     assert len(sent) == 37
     assert grounded.reply is not None
     assert grounded.reply.text == rephrased != sent[0]["passages"][0]["text"]
-    assert grounded.reply.sources == ["source/knowledge_base.md#L579"]
+    assert [source_text(ref).startswith('- Как заказать выписку по счёту? — На демосайте историю операций ') for ref in grounded.reply.sources] == [True]
     assert (grounded.usage.tokens_in, grounded.usage.tokens_out) == (125, 25)
     assert decide(grounded, None, None, False).branch == "auto"
     assert decide(risky, None, None, False).branch == "escalated"
@@ -322,7 +323,7 @@ def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch
             "text": "В каком меню самому искать настройку лимита переводов? Чем подтверждают повышение?",
         })
     answer = AgentResponse.model_validate(response.raise_for_status().json())
-    assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L435"]
+    assert answer.reply and [source_text(ref).startswith('- Изменение лимитов, блокировка и разблокировка карт, оплата по Q') for ref in answer.reply.sources] == [True]
     assert len(seen) == 5
     assert decide(answer, None, None, False).branch == "auto"
 
@@ -416,7 +417,7 @@ def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(mon
 
 @pytest.mark.parametrize("content", [
     '{"clarify_question": null}',
-    '{"clarify_question": "См. source/knowledge_base.md#L1?"}',
+    '{"clarify_question": "См. source/knowledge#L1?"}',
     '{"clarify_question": "Текст без вопроса"}',
     '{"answer": "unexpected"}',
 ])

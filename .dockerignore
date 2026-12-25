@@ -9,6 +9,6 @@ routing/models/
 routing/benchmarks/
 routing/reports/
 frontend/
-source/knowledge_base.md
+source/
 
 .local-auth/

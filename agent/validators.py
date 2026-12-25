@@ -6,6 +6,7 @@ import re
 from agent.calculator import Calculation, money
 from agent.calculation_plan import CalculationPlan
 from agent.evidence import document, metadata, source_text
+from routing.knowledge_documents import load_knowledge
 from datetime import date
 from app.pipeline.contract import ValidationIssue, ValidationResult
 
@@ -89,9 +90,12 @@ def _grounding(sources):
 
 def current_document():
     try:
-        _, effective = metadata()
-        return effective <= date.today()
-    except ValueError:
+        effective = load_knowledge().effective
+        if effective is None:
+            return True
+        d, m, y = map(int, effective.split("."))
+        return date(y, m, d) <= date.today()
+    except (ValueError, OSError):
         return False
 
 
@@ -184,6 +188,10 @@ def route_review(audit, text, passages, calculations, *, missing=(), question=""
         checks["grounding"] = verdict("grounding", applicable=False)
     if missing and classified == "final_answer":
         checks["completeness"] = verdict("completeness", "Запросите недостающие параметры")
+    if (route == "L1" and classified == "final_answer" and not load_knowledge().effective
+            and re.search(r"ставк\w*|тариф\w*|комисси\w*|лимит\w*", question, re.I)
+            and _numbers(text)):
+        checks["context"] = verdict("context", "Дата действия тарифов в DOCX не подтверждена")
     if route == "L1" and demo_calculator_conflict(text, question):
         checks["context"] = verdict("context", "Противоречие базе знаний: калькулятора точной доходности на демосайте нет")
     for plan, calculation in calculations:

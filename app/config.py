@@ -28,7 +28,7 @@ OPERATOR_TOKENS = os.getenv("OPERATOR_TOKENS") or json.dumps(_DEFAULT_OPERATORS 
 
 SLA_SWEEP_S = float(os.getenv("SLA_SWEEP_S", "30"))
 DELIVERY_POLL_S = float(os.getenv("DELIVERY_POLL_S", "0.5"))
-KNOWLEDGE_BASE_PATH = os.getenv("KNOWLEDGE_BASE_PATH", "source/knowledge_base.md")
+KNOWLEDGE_BASE_PATH = os.getenv("KNOWLEDGE_BASE_PATH", "source")
 DEMO_CLIENTS = [c for c in os.getenv("DEMO_CLIENTS", "CLI-237683,CLI-000001,CLI-000002").split(",") if c]
 
 # Администрирование. Бутстрап-токен нужен только для создания первого админа, потом его убирают.

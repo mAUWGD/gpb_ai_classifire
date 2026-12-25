@@ -1,6 +1,6 @@
 """Expose only the public tariff table from the support handbook."""
 from functools import lru_cache
-from pathlib import Path
+from routing.knowledge_documents import load_knowledge
 import re
 
 
@@ -10,10 +10,10 @@ RATE_CLARIFICATION = "По какому продукту вы хотите уз�
 
 @lru_cache(maxsize=1)
 def card_tariffs():
-    path = Path(__file__).resolve().parents[2] / "source/knowledge_base.md"
-    if not path.is_file():
+    try:
+        lines = load_knowledge().text.splitlines()
+    except (OSError, ValueError):
         return None
-    lines = path.read_text(encoding="utf-8").splitlines()
     date_line = next((i for i, line in enumerate(lines) if line.startswith("- вступает в силу с ")), None)
     start = next((i for i, line in enumerate(lines) if line.startswith("| Параметр | «Стандарт» | «Премиум» |")), None)
     if start is None or date_line is None:
@@ -30,5 +30,5 @@ def card_tariffs():
     if not date or len(rows) < 4 or rows[3][0] != "Обслуживание в месяц":
         return None
     return date[0], [rows[0], *rows[2:]], [
-        f"source/knowledge_base.md#L{start + 1}-L{start + len(rows)}", f"source/knowledge_base.md#L{date_line + 1}",
+        f"source/knowledge#L{start + 1}-L{start + len(rows)}", f"source/knowledge#L{date_line + 1}",
     ]

@@ -21,14 +21,19 @@ from app.pipeline.policy import Decision
 
 
 def test_knowledge_links_are_pinned_to_the_version(monkeypatch, tmp_path):
-    path = tmp_path / "kb.md"
-    path.write_text("# Docs\n\n## Cards\nTariff\n", encoding="utf-8")
-    monkeypatch.setattr(knowledge_sources, "KNOWLEDGE_BASE_PATH", str(path))
+    from test_knowledge_documents import write_docx
+    from routing.knowledge_documents import load_knowledge
+    path = tmp_path / "kb.docx"
+    write_docx(path, [("Cards",), "Tariff"])
+    monkeypatch.setattr(knowledge_sources, "KNOWLEDGE_BASE_PATH", str(tmp_path))
     version = knowledge_sources.knowledge_version()
-    assert "Tariff" in knowledge_sources.citation_text("source/knowledge_base.md#L4", version)
-    assert knowledge_sources.citation_text("../other.md#L4", version) is None
-    path.write_text("# Docs\n\n## Cards\nDifferent tariff\n", encoding="utf-8")
-    assert knowledge_sources.citation_text("source/knowledge_base.md#L4", version) is None
+    line = load_knowledge(tmp_path).text.splitlines().index("Tariff") + 1
+    ref = f"source/knowledge#L{line}"
+    assert "Tariff" in knowledge_sources.citation_text(ref, version)
+    assert "kb.docx" in knowledge_sources.citation_text(ref, version)
+    assert knowledge_sources.citation_text("../other.docx#L4", version) is None
+    write_docx(path, [("Cards",), "Different tariff"])
+    assert knowledge_sources.citation_text(ref, version) is None
 
 
 def test_delivery_passes_key_and_masks_outgoing_text(monkeypatch):
@@ -95,7 +100,7 @@ def finish(engine, request_id, decision):
         "category": "cards", "subcategory": "card_status", "complexity": "simple",
         "priority": "normal", "intents": ["card_status"], "confidence": 0.99, "tone": "neutral",
         "summary": "Test request", "reply": {"text": "Contact private@example.net",
-                                             "sources": ["source/knowledge_base.md#L26"], "grounding": 1},
+                                             "sources": ["source/knowledge#L26"], "grounding": 1},
         "versions": {"model": "stub", "prompt": "stub", "taxonomy": "stub"},
     })
     with Session(engine) as db:

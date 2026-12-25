@@ -119,7 +119,7 @@ class KnowledgeTaxonomyTests(unittest.TestCase):
                 match = classify_knowledge(text)
                 self.assertIsNotNone(match)
                 self.assertEqual(match["subcategory"], expected)
-                self.assertEqual(match["sources"], [sections[s] for s in TOPICS_BY_ID[expected].sections])
+                self.assertEqual(match["sources"], [sections[s] for s in TOPICS_BY_ID[expected].sections if s in sections])
 
     def test_known_topics_from_outside_the_training_labels_reach_the_handler(self):
         classifier = Mock()

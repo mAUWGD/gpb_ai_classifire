@@ -20,7 +20,7 @@ KB_AUTO_SUBCATEGORIES = frozenset({
     "app_launch_failure", "sms_login_code", "login_error_outage",
     "transfer_security_limits", "card_delivery", "card_reissue", "deposit_insurance",
 })
-_KB_SOURCE = re.compile(r"source/knowledge_base\.md#L[1-9]\d*(?:-L[1-9]\d*)?")
+_KB_SOURCE = re.compile(r"source/knowledge#L[1-9]\d*(?:-L[1-9]\d*)?")
 ESCALATE_CATEGORIES = frozenset({"fraud", "complaint", "threat", "legal"})
 FINANCIAL_SUBCATEGORIES = frozenset({"refund", "card_block", "limit_change", "product_change", "personal_data_change"})
 PRIVATE_SEGMENTS = frozenset({"private"})

@@ -88,7 +88,10 @@ class TaskResult:
 
 
 def describe_sources(sources, topic):
-    version, effective = metadata()
+    try:
+        version, effective = metadata()
+    except ValueError:
+        version, effective = None, None
     scope = TOPICS_BY_ID[topic].category_title if topic in TOPICS_BY_ID else topic
     result = []
     for source in sources:
@@ -96,7 +99,7 @@ def describe_sources(sources, topic):
         conditions = [line for line in fragment.splitlines() if re.search(
             r"если|при |кроме|до |от |лимит|зависит|только|не ", line, re.I)]
         result.append(dict(source=source, fragment=fragment, product_scope=scope, version=version,
-                           effective_from=effective.isoformat(), conditions=conditions))
+                           effective_from=effective.isoformat() if effective else None, conditions=conditions))
     return result
 
 
@@ -233,7 +236,11 @@ class Supervisor:
         as_of = date.fromisoformat(dates[0]) if len(dates) == 1 else date.today()
         if as_of > date.today():
             return []
-        terms = hybrid_search().search(task.text, task.topic, embed=self.embed, expanded=expanded, as_of=as_of)
+        try:
+            terms = hybrid_search().search(task.text, task.topic, embed=self.embed, expanded=expanded, as_of=as_of)
+        except ValueError:
+            # Unversioned DOCX can still be searched lexically; do not infer historical terms.
+            return []
         if EvidenceGate.check(terms, task.topic, as_of=as_of):
             return []
         return [item.passage for item in terms]

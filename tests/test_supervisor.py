@@ -125,7 +125,7 @@ def test_hybrid_rag_and_document_gate():
     evidence = hybrid_search().search("Какие тарифы на переводы по реквизитам?", "transfer_fees")
     assert evidence and EvidenceGate.check(evidence, "transfer_fees", as_of=date(2026, 12, 25)) is None
     assert EvidenceGate.check(evidence, "transfer_fees", as_of=date(2025, 1, 1))
-    missing = replace(evidence[0], passage=Passage("5.2", "source/knowledge_base.md#L999999", "", ""))
+    missing = replace(evidence[0], passage=Passage("5.2", "source/knowledge#L999999", "", ""))
     assert EvidenceGate.check([missing], "transfer_fees", as_of=date(2026, 12, 25))
 
 
@@ -160,7 +160,7 @@ def test_reasoning_gateway_plans_complex_task(monkeypatch):
 
 
 def test_supervisor_preserves_draft_on_validator_l2(monkeypatch):
-    passage = Passage("5.2", "source/knowledge_base.md#L330", "Лимит на один перевод — 600 000 ₽", "")
+    passage = Passage("5.2", "source/knowledge#L330", "Лимит на один перевод — 600 000 ₽", "")
     # Use actual source text so numeric verification uses the original file.
     from agent.evidence import line_source
     ref, text = line_source("| Лимит на один перевод |")

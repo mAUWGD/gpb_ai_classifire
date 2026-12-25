@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from agent.app import app
 from agent.entities import extract_entities
+from agent.evidence import source_text
 from agent.generation import Draft, verified_reply
 from agent.retrieval import load_knowledge_index
 from agent.routing_client import RoutingClient
@@ -70,7 +71,7 @@ def test_grounded_faq_through_backend_agent_client(agent):
     answer = agent.process(request)
     assert answer.subcategory == "account_statement"
     assert answer.reply is not None
-    assert answer.reply.sources[0].startswith("source/knowledge_base.md#L")
+    assert answer.reply.sources[0].startswith("source/knowledge#L")
     assert decide(answer, None, None, False).branch == "auto"
     assert agent.process(request) == answer
 
@@ -92,27 +93,28 @@ def test_public_search_can_find_better_evidence_outside_the_routed_section():
     )
     assert any(passage.section == "4.8" and "задолженность по кредитным картам" in passage.text
                for passage in passages)
-    assert all(passage.section.split(".")[0] in {"2", "3", "4", "5", "6"} for passage in passages)
+    assert all(passage.section in load_knowledge_index().public_sections and not passage.worked_example
+               for passage in passages)
 
 
 @pytest.mark.parametrize(("question", "expected"), [
-    ("Что нужно сделать с остатком и незавершёнными операциями перед закрытием карты?", "L94"),
-    ("Что указывает банк о последствиях просрочки и передаче информации в бюро?", "L274-L276"),
-    ("В какой из перечисленных вкладов можно после открытия добавлять деньги?", "L147-L151"),
-    ("Какие категории услуг можно оплатить в приложении и интернет-банке?", "L317-L321"),
+    ("Что нужно сделать с остатком и незавершёнными операциями перед закрытием карты?", 'Закрытие: возможно при нулевом балансе и отсутствии незавершённых'),
+    ("Что указывает банк о последствиях просрочки и передаче информации в бюро?", '- При нарушении срока платежа начисляется неустойка в размере, ус'),
+    ("В какой из перечисленных вкладов можно после открытия добавлять деньги?", '| Вклад | Срок | Ставка, годовых | Пополнение | Снятие |'),
+    ("Какие категории услуг можно оплатить в приложении и интернет-банке?", '- Между своими счетами и картами в Банке — мгновенно и без комисс'),
 ])
 def test_public_search_supplies_detailed_passages_alongside_section_summaries(question, expected):
     passages = load_knowledge_index().search_public(question, None)
-    assert any(passage.source.endswith(f"#{expected}") for passage in passages)
+    assert any(source_text(passage.source).startswith(expected) for passage in passages)
 
 
 def test_public_search_excludes_training_rates_from_a_public_section():
     passages = load_knowledge_index().search_public(
         "Как посчитать ставку «Срочного максимума» на 6 месяцев по таблице калькулятора?", ("3.2",), limit=200,
     )
-    note = next(passage for passage in passages if passage.source.endswith("#L164"))
+    note = next(passage for passage in passages if source_text(passage.source).startswith('Обратите внимание: приведённые значения являются учебным примером'))
     assert "учебный пример для вклада «Срочный максимум»" in note.text
-    assert "source/knowledge_base.md#L155" in note.related_sources
+    assert any(source_text(ref).startswith('Зависимость ставки от срока (учебный пример для вклада «Срочный м') for ref in note.related_sources)
     assert not any(passage.worked_example for passage in passages)
 
 
@@ -129,7 +131,7 @@ def test_read_only_credit_catalog_uses_all_product_names(agent, text):
     assert answer.reply is not None
     assert all(product in answer.reply.text for product in ("Кредит наличными", "Автокредит", "Ипотека"))
     assert "%" not in answer.reply.text and "₽" not in answer.reply.text
-    assert answer.reply.sources == ["source/knowledge_base.md#L231-L235"]
+    assert [source_text(ref).startswith('| Продукт | Сумма | Срок | Ставка, годовых | Обеспечение |') for ref in answer.reply.sources] == [True]
     assert decide(answer, None, None, False).branch == "auto"
 
 
@@ -206,17 +208,18 @@ def test_one_supported_question_cannot_close_a_request_with_two_questions(agent)
 
 @pytest.mark.parametrize(("text", "topic", "lines"), [
     ("После обновления приложение открывается на секунду и вылетает. Как снова войти?",
-     "app_launch_failure", [577]),
+     "app_launch_failure", ['- Приложение не работает / не запускается. Что делать? — Проверьт']),
     ("Не приходит СМС с кодом входа в интернет-банк. Что делать?",
-     "sms_login_code", [578]),
+     "sms_login_code", ['- Не приходит код из SMS. Как войти? — Демосайт открывается в бра']),
     ("При входе в мобильный банк вижу «повторите позже» уже второй день. Куда обратиться?",
-     "login_error_outage", [425, 429]),
+     "login_error_outage", ['| Ошибка входа «технические работы» | Обновите страницу браузера ', 'Если ничего не помогло — напишите в чат поддержки через «Главная»']),
 ])
 def test_public_troubleshooting_can_be_answered_automatically(agent, text, topic, lines):
     answer = agent.process(payload(text))
     assert answer.subcategory == topic
     assert answer.reply is not None
-    assert answer.reply.sources == [f"source/knowledge_base.md#L{line}" for line in lines]
+    assert len(answer.reply.sources) == len(lines)
+    assert all(source_text(ref).startswith(prefix) for ref, prefix in zip(answer.reply.sources, lines))
     assert decide(answer, None, None, False).branch == "auto"
 
 
@@ -239,21 +242,22 @@ def test_login_guide_does_not_close_a_request_with_an_unrelated_action(agent):
 
 @pytest.mark.parametrize(("text", "topic", "anchors"), [
     ("Какие лимиты перевода через СБП действуют в сутки и в месяц? Хочу заранее спланировать крупные переводы.",
-     "transfer_security_limits", ["L562", "L345-L349"]),
+     "transfer_security_limits", ['- Какой лимит на переводы по СБП? — Бесплатно — до 100 000 ₽ в ме', '| Операция | Лимит по умолчанию |']),
     ("Не получается перевести 75000 ₽. Как мне увеличить лимит на переводы?",
-     "transfer_security_limits", ["L435"]),
+     "transfer_security_limits", ['- Изменение лимитов, блокировка и разблокировка карт, оплата по Q']),
     ("Сколько обычно занимает доставка карты после перевыпуска? Заказал карту неделю назад, но статус в приложении не обновляется.",
-     "card_reissue", ["L557", "L453"]),
+     "card_reissue", ['- Сколько изготавливается новая карта? — Перевыпуск занимает 5–7 ', 'Чат поддержки доступен на демосайте: откройте «Главная» и нажмите']),
     ("Можно ли заказать доставку пластиковой карты курьером домой?",
-     "card_delivery", ["L32"]),
+     "card_delivery", ['- С доставкой курьером по адресу клиента (при наличии услуги в ре']),
     ("Деньги на банковском депозите застрахованы государством?",
-     "deposit_insurance", ["L142"]),
+     "deposit_insurance", ['Страхование вкладов: денежные средства физических лиц во вкладах ']),
 ])
 def test_scoped_public_guide_uses_all_approved_sources(agent, text, topic, anchors):
     answer = agent.process(payload(text))
     assert answer.subcategory == topic
     assert answer.reply is not None
-    assert answer.reply.sources == [f"source/knowledge_base.md#{item}" for item in anchors]
+    assert len(answer.reply.sources) == len(anchors)
+    assert all(source_text(ref).startswith(prefix) for ref, prefix in zip(answer.reply.sources, anchors))
     assert decide(answer, None, None, False).branch == "auto"
 
 
@@ -305,7 +309,7 @@ def test_paraphrased_faq_preserves_source(agent):
     answer = agent.process(payload("Мне нужен список движения по счёту, а именно выписка за октябрь."))
     assert answer.reply is not None
     assert answer.subcategory == "account_statement"
-    assert answer.reply.sources == ["source/knowledge_base.md#L579"]
+    assert [source_text(ref).startswith('- Как заказать выписку по счёту? — На демосайте историю операций ') for ref in answer.reply.sources] == [True]
 
 
 def test_implicit_second_request_is_not_answered_automatically(agent):
@@ -357,7 +361,7 @@ def test_source_verification_rejects_an_unsupported_draft(monkeypatch, wrong_sou
     question = "Как заказать выписку по счёту?"
     hits = load_knowledge_index().search(question, "account_statement", ("6.5", "8"))
     approved = next(hit.passage for hit in hits if hit.passage.answer_topic == "account_statement")
-    draft = (Draft(approved.text, "source/knowledge_base.md#L1") if wrong_source
+    draft = (Draft(approved.text, "source/knowledge#L1") if wrong_source
              else Draft("Выписка уже отправлена вам на почту.", approved.source))
     monkeypatch.setattr("agent.generation.generate_answer", lambda _question, _evidence: draft)
     assert verified_reply(question, hits, "account_statement") is None

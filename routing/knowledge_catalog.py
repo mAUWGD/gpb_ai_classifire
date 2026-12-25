@@ -1,4 +1,4 @@
-"""Customer topics from source/knowledge_base.md, keyed by section number.
+"""Customer topics from the DOCX knowledge corpus, keyed by normalized section number.
 
 Each topic entry contains its ID, display name, source sections, positive
 evidence patterns (all must match), and precedence over broader topics.

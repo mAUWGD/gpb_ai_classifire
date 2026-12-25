@@ -27,8 +27,8 @@ services:
       OMP_NUM_THREADS: "2"
     volumes:
       - type: bind
-        source: ./source/knowledge_base.md
-        target: /srv/source/knowledge_base.md
+        source: ./source
+        target: /srv/source
         read_only: true
         bind:
           create_host_path: false
@@ -59,8 +59,8 @@ services:
       DEEPSEEK_REASONING_OUTPUT_USD_PER_MILLION: ${DEEPSEEK_REASONING_OUTPUT_USD_PER_MILLION:-}
     volumes:
       - type: bind
-        source: ./source/knowledge_base.md
-        target: /srv/source/knowledge_base.md
+        source: ./source
+        target: /srv/source
         read_only: true
         bind:
           create_host_path: false
@@ -76,8 +76,8 @@ services:
     build: .
     volumes:
       - type: bind
-        source: ./source/knowledge_base.md
-        target: /app/source/knowledge_base.md
+        source: ./source
+        target: /app/source
         read_only: true
         bind:
           create_host_path: false
@@ -100,8 +100,8 @@ services:
     build: .
     volumes:
       - type: bind
-        source: ./source/knowledge_base.md
-        target: /app/source/knowledge_base.md
+        source: ./source
+        target: /app/source
         read_only: true
         bind:
           create_host_path: false

@@ -141,7 +141,7 @@ _FOLLOWUP_RISKS = frozenset({
 })
 _NUMBERS = re.compile(r"\b3[ -]?d[ -]+secure\b|(?P<number>\d+(?:[ \t().,/-]+\d+)*)", re.IGNORECASE)
 _INTERNAL_MARKUP = re.compile(
-    r"https?://|\bwww\.|(?:source/)?knowledge_base\.md|#L\d+|\[[^\]\n]*\]\s*\(|"
+    r"https?://|\bwww\.|source/knowledge|(?:source/)?knowledge_base\.md|#L\d+|\[[^\]\n]*\]\s*\(|"
     r"\[\s*\d+(?:\s*,\s*\d+)*\s*\]|"
     r"\b(?:во? (?:привед[её]нных |предоставленных |выбранных )?(?:фрагментах|выдержках|материалах)"
     r"|(?:в|из|по) баз[еы] знаний)\b|\[(?:число|REDACTED[^\]]*)\]",

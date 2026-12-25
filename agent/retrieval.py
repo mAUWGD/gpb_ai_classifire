@@ -9,7 +9,8 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import FeatureUnion
 
 from agent.public_guides import GUIDE_TOPICS, PUBLIC_GUIDES, PublicGuide, guide_for
-from routing.knowledge_taxonomy import KNOWLEDGE_PATH, normalize_topic_text
+from routing.knowledge_documents import load_knowledge
+from routing.knowledge_taxonomy import normalize_topic_text
 
 
 # Customer-facing answers eligible for automatic delivery.
@@ -176,7 +177,7 @@ def _login_outage_guide(lines: dict[tuple[str, str], int]) -> Passage | None:
             if help_step is None:
                 return None
             tip, tip_number = help_step
-            source = "source/knowledge_base.md#L"
+            source = "source/knowledge#L"
             answer = "\n\n".join((line.split("|")[2].strip(), tip))
             return Passage("6.4", f"{source}{number}", answer, "Техническая ошибка входа, повторите позже",
                            "login_error_outage", (f"{source}{tip_number}",))
@@ -217,7 +218,7 @@ def _assemble_guide(key: str, guide: PublicGuide, lines: dict[tuple[str, str], i
         if not text:
             return None
         fragments.append(text)
-        sources.append(f"source/knowledge_base.md#L{start}" + (f"-L{end}" if end > start else ""))
+        sources.append(f"source/knowledge#L{start}" + (f"-L{end}" if end > start else ""))
     if key == "history_export":
         if ("демонстрационные операции" not in fragments[0] or "скачать документ напрямую на сайте нельзя" not in fragments[1]):
             return None
@@ -241,7 +242,7 @@ def _passages(document: str) -> list[Passage]:
         if block:
             start, end = block[0][0], block[-1][0]
             text = "\n".join(line for _, line in block)
-            source = f"source/knowledge_base.md#L{start}" + (f"-L{end}" if end != start else "")
+            source = f"source/knowledge#L{start}" + (f"-L{end}" if end != start else "")
             approved = next((meta for (section_id, prefix), meta in PUBLIC_PARAGRAPHS.items()
                              if section_id == section and text.startswith(prefix)), None)
             if approved:
@@ -252,7 +253,7 @@ def _passages(document: str) -> list[Passage]:
                 if example_intro and not worked_example and text.startswith("Обратите внимание:"):
                     intro_line, intro_text = example_intro
                     text = f"{intro_text}\n{text}"
-                    related = (f"source/knowledge_base.md#L{intro_line}",)
+                    related = (f"source/knowledge#L{intro_line}",)
                 passages.append(Passage(section, source, text, f"{title} {text}",
                                         related_sources=related, worked_example=worked_example))
             block.clear()
@@ -282,11 +283,13 @@ def _passages(document: str) -> list[Passage]:
             if separator and answer:
                 flush()
                 key = normalize_topic_text(question).rstrip("?!. ")
-                passages.append(Passage(section, f"source/knowledge_base.md#L{number}", answer, question,
+                passages.append(Passage(section, f"source/knowledge#L{number}", answer, question,
                                         FAQ_TOPICS.get(key)))
                 continue
-        # Bound table and list chunks so adjacent facts do not dominate an individual match.
-        if len(block) == 5:
+        # Keep normal-size tariff tables with their headers when reading DOCX.
+        is_table = line.startswith("|")
+        previous_table = bool(block and block[-1][1].startswith("|"))
+        if block and (is_table != previous_table or len(block) >= (25 if is_table else 5)):
             flush()
         block.append((number, line.strip()))
     flush()
@@ -301,11 +304,12 @@ def _passages(document: str) -> list[Passage]:
 
 
 class KnowledgeIndex:
-    def __init__(self, document: str) -> None:
+    def __init__(self, document: str, additional_public_sections=()) -> None:
+        self.public_sections = PUBLIC_REFERENCE_SECTIONS | frozenset(additional_public_sections)
         self.passages = _passages(document)
         self.public_indices = [
             i for i, passage in enumerate(self.passages)
-            if passage.section in PUBLIC_REFERENCE_SECTIONS and passage.guide is None and not passage.worked_example
+            if passage.section in self.public_sections and passage.guide is None and not passage.worked_example
         ]
         public = set(self.public_indices)
         self.public_neighbors = [
@@ -391,4 +395,5 @@ class KnowledgeIndex:
 
 @lru_cache(maxsize=1)
 def load_knowledge_index() -> KnowledgeIndex:
-    return KnowledgeIndex(KNOWLEDGE_PATH.read_text(encoding="utf-8"))
+    knowledge = load_knowledge()
+    return KnowledgeIndex(knowledge.text, knowledge.additional_public_sections)
