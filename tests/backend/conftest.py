@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import api, auth, batch_api, client_auth, main, realtime, sla, ws
 from app.db import get_session
-from app.models import ClientSession
 from app.pipeline import delivery, worker
 
 SCHEMA_FILES = sorted((Path(__file__).resolve().parents[2] / "db" / "init").glob("*.sql"))
@@ -37,7 +36,6 @@ def postgres():
         with isolated.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
             for path in SCHEMA_FILES:
                 conn.exec_driver_sql(path.read_text(encoding="utf-8"))
-        ClientSession.__table__.create(isolated)
         yield isolated
     finally:
         if isolated is not None:

@@ -18,9 +18,34 @@ const accountTabs = [
   { id: 'credits', label: 'Кредиты' },
 ]
 
-export function HomePage({ onNavigate }) {
+export function HomePage({ onNavigate, session }) {
   const [activeTab, setActiveTab] = useState('cards')
   const [balanceVisible, setBalanceVisible] = useState(true)
+  if (session.email) {
+    return (
+      <div className="home-showcase">
+        <div className="home-showcase__blue">
+          <div className="home-phone">
+            <div className="home-phone__toolbar">
+              <button className="home-phone__profile-btn" onClick={() => onNavigate('profile')}>Мой профиль</button>
+              <button className="home-phone__icon-button" onClick={() => onNavigate('chat')} aria-label="Чат поддержки">
+                <MessageSquare size={22} />
+              </button>
+            </div>
+            <section className="home-product-card home-product-card--empty">
+              <div className="home-empty-icon"><Wallet size={26} /></div>
+              <strong>Здравствуйте, {session.name}!</strong>
+              <span>У вас пока нет открытых продуктов</span>
+              <button onClick={() => onNavigate('products')}>Каталог продуктов <ChevronRight size={16} /></button>
+            </section>
+            <div className="home-pill-actions">
+              <button onClick={() => onNavigate('chat')}><MessageSquare size={17} /> Чат поддержки</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="home-showcase">
       <div className="home-showcase__blue">

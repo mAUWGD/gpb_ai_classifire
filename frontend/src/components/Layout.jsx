@@ -18,7 +18,7 @@ function Brand() {
   )
 }
 
-export function Layout({ page, onNavigate, onSignOut, children }) {
+export function Layout({ page, onNavigate, onSignOut, registered, children }) {
   const navigate = onNavigate
   const [signingOut, setSigningOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
@@ -62,7 +62,7 @@ export function Layout({ page, onNavigate, onSignOut, children }) {
             <img className="topbar__logo" src="/Gazprombank.svg.png" alt="Газпромбанк" />
             <div className="topbar__account">
               {logoutError && <span role="alert">{logoutError}</span>}
-              <span className="topbar__demo">Демо</span>
+              <span className="topbar__demo">{registered ? 'Личный кабинет' : 'Демо'}</span>
               <button className="account-logout" onClick={handleSignOut} disabled={signingOut}>
                 Выйти
               </button>

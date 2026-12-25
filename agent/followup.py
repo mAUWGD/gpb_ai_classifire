@@ -2,11 +2,8 @@
 
 import re
 
-from agent.deepseek import DeepSeekGateway, FollowupClassification
-from agent.entities import extract_entities
-from agent.generation import answer_from_public_knowledge, draft_for_operator, eligible_public_question
-from agent.retrieval import load_knowledge_index
-from app.pipeline.contract import AgentRequest, AgentResponse, Reply, RoutingAdvice, Usage, Versions
+from agent.deepseek import FollowupClassification
+from app.pipeline.contract import AgentRequest, Reply, Usage
 from app.pipeline.public_terms import RATE_CLARIFICATION
 from routing.clean import clean_text
 from routing.knowledge_taxonomy import KNOWLEDGE_PATH, TOPICS_BY_ID
@@ -66,73 +63,36 @@ def _named_deposit(body: AgentRequest, text: str) -> Reply | None:
     return None
 
 
-def process_followup(body: AgentRequest, gateway: DeepSeekGateway | None, versions: Versions) -> AgentResponse:
+def resolve_followup(body, gateway, deadline):
     text = clean_text(body.text, collapse_repeats=False)
     safety = assess_safety(text)
-    classification = None
     usage = Usage()
-    reply = None
-    reason = "llm_followup_unavailable"
-    queue = "L2"
-
-    if safety["is_blocked"]:
-        queue, reason = "HITL", safety["block_reason"] or "safety_check_failed"
-    elif not _mandatory_review(text, None) and (reply := _named_deposit(body, text)):
-        classification = FollowupClassification("deposit_rates", "other", "L1", text, None)
-        queue, reason = "L1", "deposit_product_terms"
-        versions = versions.model_copy(update={"model": "local", "prompt": "deposit-table-v1"})
-    else:
-        if gateway is not None:
-            classification, usage = gateway.classify_followup(body)
-
-        risk = _mandatory_review(text, classification)
-        if risk:
-            queue, reason = "HITL", risk
-        elif classification is not None:
-            queue = classification.first_queue
-            reason = "llm_followup_hitl" if queue == "HITL" else "llm_followup_specialist"
-            if queue == "L1":
-                topic = TOPICS_BY_ID.get(classification.subcategory)
-                question = classification.resolved_question
-                if (topic is not None and classification.operation_intent in {"other", "procedure"}
-                        and not body.attachments_meta and not (body.client and body.client.segment == "private")
-                        and eligible_public_question(question, topic.id)):
-                    passages = load_knowledge_index().search_public(question, topic.sections, answer_topic=topic.id)
-                    reply, answer_usage = answer_from_public_knowledge(
-                        question, passages, gateway, context=body,
-                    )
-                    usage = Usage(
-                        tokens_in=usage.tokens_in + answer_usage.tokens_in,
-                        tokens_out=usage.tokens_out + answer_usage.tokens_out,
-                        cost_usd=usage.cost_usd + answer_usage.cost_usd,
-                    )
-                if reply is not None:
-                    reason = "llm_followup_public_knowledge"
-                else:
-                    queue, reason = "L2", "llm_followup_without_grounded_reply"
-
+    classification = None
+    risk = safety["block_reason"] if safety["is_blocked"] else _mandatory_review(text, None)
+    named = None
+    if not risk:
+        named = _named_deposit(body, text)
+        if named:
+            classification = FollowupClassification("deposit_rates", "other", "L1", text, None)
+        elif gateway:
+            classification, usage = gateway.classify_followup(body, deadline=deadline)
+            risk = _mandatory_review(text, classification)
     topic = TOPICS_BY_ID.get(classification.subcategory) if classification else None
-    subcategory = topic.id if topic else "other"
-    operation_intent = classification.operation_intent if classification else None
-    safety_flags = [reason] if safety["is_blocked"] else []
-    return AgentResponse(
-        category=topic.category if topic else "other",
-        subcategory=subcategory,
-        complexity={"L1": "simple", "L2": "complex", "HITL": "escalation"}[queue],
-        priority="critical" if safety_flags or reason == "suspected_fraud" else "high" if queue == "HITL" else "normal",
-        intents=[subcategory],
-        confidence=1.0 if reply else 0.0,
-        tone="neutral",
-        language=safety.get("language") or "und",
-        safety_flags=safety_flags,
-        entities={} if safety_flags else extract_entities(body.text, operation_intent),
-        summary=topic.title if topic else "Ответ клиента на уточнение",
-        reply=reply,
-        operator_draft=draft_for_operator(reply),
-        usage=usage,
-        versions=versions,
-        routing=RoutingAdvice(
-            first_queue=queue, reason=reason, requires_hitl_review=queue == "HITL",
-            answer_origin="public_knowledge" if reply else None,
-        ),
-    )
+    queue = classification.first_queue if classification else "L2"
+    reason = "llm_followup_specialist"
+    if risk or queue == "HITL":
+        queue, reason = "HITL", risk or "llm_followup_hitl"
+    elif queue == "L1" and topic and classification.operation_intent in {"other", "procedure"}:
+        reason = "llm_followup_public_knowledge"
+    else:
+        queue = "L2"
+    return {
+        "followup": True, "safety": safety, "first_queue": queue, "reason": reason,
+        "normalized_text": classification.resolved_question if classification else text,
+        "requires_hitl_review": queue == "HITL",
+        "requires_human_confirmation": queue != "L1" or bool(body.client and body.client.segment == "private"),
+        "classification": {
+            "category": topic.category if topic else "other", "subcategory": topic.id if topic else "other",
+            "operation_intent": classification.operation_intent if classification else "uncertain",
+        },
+    }, named, usage

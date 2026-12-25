@@ -2,10 +2,15 @@ import { Cake, Mail, MapPin, MessageCircle, Phone, Search, ShieldCheck } from 'l
 import { user, userOperations, userProducts } from '../data/user.js'
 import { StatusIcon } from '../components/Icon.jsx'
 
-export function ProfilePage({ onNavigate, historyView = false }) {
+export function ProfilePage({ onNavigate, historyView = false, session }) {
   if (historyView) {
-    return <HistoryPage />
+    return <HistoryPage operations={session.email ? [] : userOperations} />
   }
+
+  const registered = Boolean(session.email)
+  const name = registered ? session.name : user.name
+  const initials = name.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+  const products = registered ? [] : userProducts
 
   return (
     <div>
@@ -14,18 +19,23 @@ export function ProfilePage({ onNavigate, historyView = false }) {
 
       <div className="profile-grid">
         <div className="card card--pad-lg profile-card">
-          <div className="avatar">{user.firstName[0]}{user.lastName[0]}</div>
-          <h2 style={{ fontSize: 20 }}>{user.name}</h2>
+          <div className="avatar">{initials}</div>
+          <h2 style={{ fontSize: 20 }}>{name}</h2>
           <div style={{ color: 'var(--primary-strong)', fontWeight: 600, fontSize: 14, marginBottom: 16 }}>
-            {user.customerLevel}
+            {registered ? 'Клиент' : user.customerLevel}
           </div>
 
           <div className="info-list">
-            <InfoRow icon={<Mail size={18} />} label="Email" value={user.email} />
-            <InfoRow icon={<Phone size={18} />} label="Телефон" value={user.phone} />
-            <InfoRow icon={<Cake size={18} />} label="Дата рождения" value={user.birthDate} />
-            <InfoRow icon={<MapPin size={18} />} label="Город" value={user.city} />
-            <InfoRow icon={<ShieldCheck size={18} />} label="Клиент банка с" value={user.since} />
+            <InfoRow icon={<Mail size={18} />} label="Email" value={registered ? session.email : user.email} />
+            {registered ? <>
+              <InfoRow icon={<ShieldCheck size={18} />} label="ID клиента" value={session.client_id} />
+              <InfoRow icon={<Cake size={18} />} label="Дата регистрации" value={new Date(session.created_at).toLocaleDateString('ru-RU')} />
+            </> : <>
+              <InfoRow icon={<Phone size={18} />} label="Телефон" value={user.phone} />
+              <InfoRow icon={<Cake size={18} />} label="Дата рождения" value={user.birthDate} />
+              <InfoRow icon={<MapPin size={18} />} label="Город" value={user.city} />
+              <InfoRow icon={<ShieldCheck size={18} />} label="Клиент банка с" value={user.since} />
+            </>}
           </div>
         </div>
 
@@ -33,7 +43,8 @@ export function ProfilePage({ onNavigate, historyView = false }) {
           <div className="card">
             <h2 className="section-title">Открытые продукты</h2>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {userProducts.map((item) => (
+              {!products.length && <p className="muted-small">Открытых продуктов пока нет.</p>}
+              {products.map((item) => (
                 <div key={item.id} className="user-product">
                   <div>
                     <div className="op-title">{item.name}</div>
@@ -67,7 +78,8 @@ export function ProfilePage({ onNavigate, historyView = false }) {
   )
 }
 
-function HistoryPage() {
+function HistoryPage({ operations }) {
+  if (!operations.length) return <div><h1 className="page-title">История операций</h1><div className="card">Операций пока нет.</div></div>
   return (
     <div>
       <div className="history-toolbar card">
@@ -77,7 +89,7 @@ function HistoryPage() {
       </div>
 
       <div className="card history-list">
-        {userOperations.map((operation, index) => (
+        {operations.map((operation, index) => (
           <OperationRow key={operation.id} operation={operation} first={index === 0} />
         ))}
       </div>

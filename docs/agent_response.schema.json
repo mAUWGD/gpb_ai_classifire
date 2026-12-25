@@ -144,6 +144,13 @@
           "title": "Revisions",
           "type": "array"
         },
+        "evidence": {
+          "items": {
+            "type": "object"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
         "plan": {
           "items": {
             "type": "object"
@@ -364,7 +371,7 @@
     "clarify_question": {
       "anyOf": [
         {
-          "maxLength": 500,
+          "maxLength": 4000,
           "type": "string"
         },
         {

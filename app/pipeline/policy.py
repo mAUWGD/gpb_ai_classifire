@@ -6,7 +6,7 @@ import re
 
 from .contract import AgentResponse
 
-POLICY_VERSION = "policy-v5"
+POLICY_VERSION = "policy-v6"
 
 AUTO_MIN_CONFIDENCE = 0.85
 CLARIFY_MIN_CONFIDENCE = 0.5
@@ -80,6 +80,14 @@ def decide(
             return Decision("escalated", "agent_hitl", _at_least_high(agent.priority), reason=routing.reason)
         if agent.subcategory in FINANCIAL_SUBCATEGORIES:
             return Decision("l2", "financial_action", _at_least_high(agent.priority))
+        if (routing.first_queue == "L1" and agent.needs_clarification and agent.clarify_question
+                and not routing.requires_hitl_review and segment not in PRIVATE_SEGMENTS
+                and agent.supervisor and agent.supervisor.status == "CLARIFY"
+                and (agent.supervisor.strategy != "ensemble" or (
+                    {v.validator for v in agent.supervisor.validations}
+                    == {"grounding", "math", "completeness", "context", "quality", "policy"}
+                    and all(v.status != "fail" for v in agent.supervisor.validations)))):
+            return Decision("clarify", "l1_clarification", agent.priority)
         if routing.requires_hitl_review or routing.first_queue == "L2":
             if agent.needs_clarification and agent.clarify_question and not routing.requires_hitl_review:
                 return _uncertain("uncertain", agent, repeat_clarify)

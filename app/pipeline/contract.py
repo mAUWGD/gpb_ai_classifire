@@ -59,6 +59,7 @@ class SupervisorTrace(BaseModel):
     calculations: list[dict] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
     revisions: list[dict] = Field(default_factory=list)
+    evidence: list[dict] = Field(default_factory=list)
     plan: list[dict] = Field(default_factory=list)
 
 
@@ -79,7 +80,7 @@ class AgentResponse(BaseModel):
     reply: Reply | None = None
     operator_draft: Reply | None = None
     needs_clarification: bool = False
-    clarify_question: str | None = Field(default=None, max_length=500)
+    clarify_question: str | None = Field(default=None, max_length=4000)
     usage: Usage = Field(default_factory=Usage)
     versions: Versions
     routing: RoutingAdvice | None = None

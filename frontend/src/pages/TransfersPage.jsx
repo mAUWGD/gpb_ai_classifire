@@ -19,7 +19,20 @@ const services = [
   { id: 's3', name: 'ЖКУ', detail: 'ЕПД, единица документа •• 7710' },
 ]
 
-export function TransfersPage() {
+export function TransfersPage({ registered, onNavigate }) {
+  if (registered) {
+    return <div>
+      <h1 className="page-title">Платежи и переводы</h1>
+      <div className="card card--pad-lg">
+        <p>Для платежей и переводов потребуется открытая карта или счёт.</p>
+        <button className="btn btn--primary" style={{ marginTop: 16 }} onClick={() => onNavigate('products')}>Каталог продуктов</button>
+      </div>
+    </div>
+  }
+  return <DemoTransfers />
+}
+
+function DemoTransfers() {
   const [tab, setTab] = useState('person')
   const [recipient, setRecipient] = useState('')
   const [account, setAccount] = useState('')

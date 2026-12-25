@@ -1789,6 +1789,18 @@
   opacity: .65;
 }
 
+.sign-in__form .sign-in__switch {
+  background: transparent;
+  color: var(--primary-strong);
+  border: 1px solid var(--border);
+}
+
+.sign-in__hint {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
 .sign-in__error,
 .topbar__account [role='alert'] {
   color: var(--danger);
@@ -1799,6 +1811,17 @@
   align-items: center;
   gap: 12px;
   margin-left: auto;
+}
+
+@media (min-width: 901px) {
+  .main > .topbar {
+    display: flex;
+    padding: 8px 24px;
+  }
+
+  .main > .topbar .topbar__logo {
+    display: none;
+  }
 }
 
 .account-logout {

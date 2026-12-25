@@ -7,22 +7,24 @@ import re
 from time import monotonic
 
 from agent.calculation_plan import NeedParameters, calculator_topic, plan_calculation
-from agent.calculator import ParameterError
+from agent.calculator import ParameterError, call_tool
+from agent.ensemble import generate_reviewed
+from agent.followup import resolve_followup
+from agent.retrieval import Passage, load_knowledge_index, matching_answer_topic, search_question
+from agent.public_guides import guide_for
 from agent.evidence import EvidenceGate, hybrid_search, metadata, source_text
 from agent.entities import extract_entities
-from agent.generation import draft_for_operator, eligible_public_question
-from agent.validators import NAMES, audit_checks, basic_checks, verdict
+from agent.generation import draft_for_operator, eligible_public_question, faq_evidence
+from agent.validators import NAMES, basic_checks, validate_math, verdict
 from app.pipeline.contract import (
     AgentResponse, Reply, RoutingAdvice, SupervisorTrace, Usage, Versions,
 )
 from routing.knowledge_taxonomy import TOPICS_BY_ID
-from routing.routing_policy import is_information_question
 
 
 _QUESTION_START = r"(?:как|где|куда|когда|сколько|како\w*|можно ли|есть ли|что такое|рассчитайте|посчитайте|расскажите|объясните)"
 _SPLIT = re.compile(r"[?;]\s*(?=" + _QUESTION_START + r"\b)|\s+(?:и|а также|заодно)\s+(?=" + _QUESTION_START + r"\b)", re.I)
 _COMPLEX = re.compile(r"\b(?:сравните|сравнить|в чем разница|в чём разница|чем отличается|какие различия|в каких случаях)\b", re.I)
-_CONDITIONS = re.compile(r"\b(?:при условии|если|в случае|исключени\w*|ограничени\w*|одновременно)\b", re.I)
 _SIMPLE_FOLLOWUP = re.compile(r"^(?:что (?:делать|мне делать)|как быть|куда обратиться|что посоветуете)[?! .]*$", re.I)
 _DEPENDENT_FOLLOWUP = re.compile(
     r"^(?:сколько\s+(?:я|у меня|мне|уже)\b|как\s+(?:ее|её|его|это|их)\b|"
@@ -169,32 +171,10 @@ class Supervisor:
         text = route["normalized_text"]
         parts = independent_questions(text)
         calculation = calculator_topic(text)
-        knowledge = (route.get("classification") or {}).get("knowledge_topic") or {}
-        margin = knowledge.get("match_margin")
-        ambiguous = isinstance(margin, (int, float)) and margin < .01 and len(text) > 120
-        complex_question = bool(self.gateway and (
-            _COMPLEX.search(text) or len(text) > 160 and len(_CONDITIONS.findall(text)) >= 2
-            or ambiguous
-        ))
-        if not (force or len(parts) > 1 or calculation or complex_question):
+        if not (force or len(parts) > 1 or calculation):
             return None
         if len(parts) > 5:
             return []
-        if complex_question and len(parts) == 1 and not calculation and not re.search(r"\d|REDACTED", text):
-            context = body.model_copy(update={"text": text})
-            candidate, usage = self.gateway.decompose(context, deadline=self.deadline)
-            self.planning_usage.append(usage)
-            if isinstance(candidate, dict) and isinstance(candidate.get("parts"), list):
-                proposed = candidate["parts"]
-                remaining = text
-                valid = 1 <= len(proposed) <= 5
-                for part in proposed:
-                    if not isinstance(part, str) or not part.strip() or part not in remaining:
-                        valid = False
-                        break
-                    remaining = remaining.replace(part, "", 1)
-                if valid and not re.search(r"\w", re.sub(r"\b(?:и|а также|заодно)\b", "", remaining, flags=re.I)):
-                    parts = proposed
         tasks = []
         for part in parts:
             task_route = route if len(parts) == 1 else self.router({
@@ -249,12 +229,10 @@ class Supervisor:
             return []
         return [item.passage for item in terms]
 
-    def _answer(self, task, body, *, reasoning):
+    def _local_answer(self, task):
         result = TaskResult()
-        # A reviewed local FAQ can cover a subtask without spending a model
-        # call. Complex product comparisons require extended retrieval.
-        if not reasoning and self.fast_answer is not None:
-            _, reply, usage, public = self.fast_answer(task.route, None, body.model_copy(update={"text": task.text}))
+        if self.fast_answer is not None:
+            _, reply, usage, public = self.fast_answer(task.route)
             if reply and public:
                 result.validations = basic_checks(reply.text, reply.sources)
                 if all(v.status != "fail" for v in result.validations):
@@ -264,66 +242,182 @@ class Supervisor:
                     result.usages.append(usage)
                     result.attempts = 1
                     return result
-        if self.gateway is None or not eligible_public_question(task.text, task.topic, first_line=True):
-            result.validations = [verdict("context", "Требуется проверенный публичный ответ")]
-            return result
-        context = body.model_copy(update={"text": task.text})
-        feedback = None
-        passages = []
-        retrieve_again = True
-        for attempt in range(self.revision_limit + 1):
-            if monotonic() + 1 >= self.deadline:
-                break
-            result.attempts = attempt + 1
-            use_reasoning = reasoning or attempt > 0
-            if retrieve_again:
-                passages = self._retrieve(task, expanded=use_reasoning)
-            if not passages:
-                result.validations = [verdict("grounding", "Не найдены применимые фрагменты")]
-                result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
-                                         "action": "repeat_retrieval"})
-                continue
-            result.models.append(self.gateway.reasoning_model if use_reasoning else self.gateway.model)
-            version, effective = metadata()
-            def excerpt(p):
-                return f"Редакция {version}, с {effective:%d.%m.%Y}, раздел {p.section}\n{p.text}"
-            draft, usage = self.gateway.compose(task.text, [excerpt(p) for p in passages], context=context,
-                                                reasoning=use_reasoning, feedback=feedback, deadline=self.deadline)
-            result.usages.append(usage)
-            if draft is None:
-                feedback = "Первый ответ не сформирован. Проверьте полноту источников и все условия."
-                result.validations = [verdict("grounding", feedback)]
-                result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
-                                         "action": "repeat_retrieval"})
-                retrieve_again = True
-                continue
-            selected = [passages[i] for i in draft.passage_ids]
-            audit, usage = self.gateway.audit(task.text, draft.text, [excerpt(p) for p in selected],
-                                              context=context, deadline=self.deadline)
-            result.usages.append(usage)
-            reviews, claims = audit_checks(audit, draft.text, selected)
-            sources = list(dict.fromkeys(source for p in selected for source in (p.source, *p.related_sources)))
-            local = basic_checks(draft.text, sources)
-            result.validations = _aggregate([TaskResult(validations=[
-                next((v for v in reviews if v.validator == check.validator and v.status == "fail"), check)
-                for check in local
-            ])])
-            if all(check.status != "fail" for check in result.validations):
-                result.reply = Reply(text=draft.text, sources=sources, grounding=1)
-                result.claims = claims
-                result.evidence = describe_sources(sources, task.topic)
-                return result
-            feedback = "\n".join(f"{issue.claim}: {issue.reason}; {issue.recommended_action}"
-                                 for check in result.validations for issue in check.issues)
-            result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
-                                     "issues": [i.model_dump() for v in result.validations for i in v.issues]})
-            retrieve_again = any(check.validator in {"context", "grounding", "completeness"}
-                                 and check.status == "fail" for check in result.validations)
-            if any(check.validator == "policy" and check.status == "fail" and
-                   any(issue.reason != "Проверка не вернула полный структурированный результат" for issue in check.issues)
-                   for check in result.validations):
-                break
+        result.validations = [verdict("grounding", "Нет локального ответа")]
         return result
+
+    def route(self, body, text):
+        return self.router({"request_id": body.request_id, "text": text, "channel": body.channel,
+                            "client_segment": body.client.segment if body.client else None,
+                            "attachments_meta": [item.model_dump() for item in body.attachments_meta]})
+
+    def process(self, body, versions, local_response):
+        named = None
+        followup = body.is_clarification_reply
+        if followup and len(body.history) >= 2:
+            previous, question = body.history[-2:]
+            topic = calculator_topic(previous.text) if previous.author == "client" else None
+            if topic and question.author == "agent":
+                try:
+                    plan_calculation(previous.text, topic)
+                except NeedParameters:
+                    combined = previous.text + "\n" + body.text
+                    if len(combined) <= 4000:
+                        body = body.model_copy(update={"text": combined})
+                        followup = False
+                except (ValueError, KeyError, TypeError):
+                    pass
+        if followup:
+            route, named, usage = resolve_followup(body, self.gateway, self.deadline)
+            self.planning_usage.append(usage)
+        else:
+            route = self.route(body, body.text)
+
+        if self.gateway is not None or followup:
+            response = self._supervise(body, route, versions, named)
+        else:
+            response = self.run(body, route, versions) or local_response(self, body, route)
+        if not response.operator_draft:
+            response.operator_draft = draft_for_operator(response.reply, response.subcategory, response.routing.reason)
+        if response.needs_clarification and not response.routing.requires_hitl_review:
+            response.routing.first_queue = "L1"
+            response.complexity = "simple"
+        return response
+
+    def _passages(self, tasks, expanded, references):
+        index = load_knowledge_index()
+        passages = [Passage("calculation", ref, source_text(ref), "") for ref in references]
+        for task in tasks:
+            topic = TOPICS_BY_ID.get(task.topic)
+            sections = topic.sections if topic else None
+            if task.tool:
+                continue
+            hits = index.search(task.text, task.topic, sections) if topic and not task.route.get("followup") else []
+            approved = faq_evidence(task.text, hits, task.topic)
+            if not approved and guide_for(task.text, task.topic) == "transfer_limit_setup":
+                approved = [hit for hit in hits if hit.passage.guide == "transfer_limit_setup"]
+            passages.extend(hit.passage for hit in approved)
+            if topic and (expanded or _COMPLEX.search(task.text) or len(task.text) > 160):
+                passages.extend(self._retrieve(task, expanded=True))
+            if not approved or expanded or not approved[0].passage.guide:
+                passages.extend(index.search_public(task.text, sections, limit=12,
+                                                    answer_topic=task.topic if task.route.get("followup") else None))
+        return list(dict.fromkeys(passages))
+
+    def _request_tool(self, body, task, result):
+        plan = plan_calculation(task.text, task.topic)
+        bindings, usage = self.gateway.request_calculation(
+            body.model_copy(update={"text": task.text}), plan, deadline=self.deadline)
+        result.usages.append(usage)
+        result.models.append(self.gateway.model)
+        if bindings is None:
+            raise ParameterError("Вызов инструмента не подтверждён")
+        params = {k: plan.parameters[ref.removeprefix("input.")] for k, ref in bindings.items()}
+        calculation = call_tool(plan.tool, params, plan.sources)
+        if validate_math(plan, calculation).status != "pass":
+            raise ParameterError("Ошибка независимого расчёта")
+        return plan, calculation
+
+    def _supervise(self, body, route, versions, named):
+        safety = route["safety"]
+        classification = route.get("classification") or {}
+        topic = classification.get("subcategory") or "other"
+        question = search_question(route)
+        reason = route["reason"]
+        queue = route["first_queue"]
+        review = route["requires_hitl_review"]
+        blocked = safety["is_blocked"] or queue == "HITL"
+        human = (blocked or review or route["requires_human_confirmation"] or bool(body.attachments_meta)
+                 or (body.client is not None and body.client.segment == "private"))
+        needs_question = route.get("needs_clarification", False)
+        result = TaskResult()
+        tasks = []
+        calculations = []
+        references = list(named.sources) if named else []
+        missing = []
+        if not blocked:
+            parts = independent_questions(question)
+            human = human or len(parts) > 5
+            for part in parts[:5]:
+                part_route = route if len(parts) == 1 else self.route(body, part)
+                if part_route["first_queue"] == "HITL" or part_route["safety"]["is_blocked"]:
+                    blocked = review = human = True
+                    queue, reason = "HITL", part_route["reason"]
+                    break
+                review = review or part_route["requires_hitl_review"]
+                calc_topic = calculator_topic(part)
+                faq = None if part_route.get("followup") else matching_answer_topic(part)
+                sub = calc_topic or faq or (part_route.get("classification") or {}).get("subcategory") or topic
+                tasks.append(Task(part, sub, bool(calc_topic), part_route))
+                public = allowed(part_route) or part_route["reason"] == "llm_followup_public_knowledge"
+                eligible = public and eligible_public_question(part, sub, first_line=True)
+                if part_route["requires_human_confirmation"] or not (eligible or part_route.get("needs_clarification")):
+                    human = True
+        human = human or review
+        if not blocked and self.gateway:
+            try:
+                for task in tasks:
+                    if not task.tool:
+                        continue
+                    try:
+                        plan, calculation = self._request_tool(body, task, result)
+                    except NeedParameters as exc:
+                        missing.append(str(exc))
+                        continue
+                    calculations.append((plan, calculation))
+                    references.extend(plan.references)
+
+                def retrieve(expanded):
+                    passages = self._passages(tasks, expanded, references)
+                    result.evidence = [{"source": p.source, "section": p.section} for p in passages]
+                    return passages
+
+                generate_reviewed(self, body, question, retrieve, calculations, missing, result, reason)
+            except (ValueError, RuntimeError, OSError, ArithmeticError, KeyError) as exc:
+                result.validations = [verdict("math" if isinstance(exc, ParameterError) else "grounding",
+                                              "Ошибка подготовки источников или расчёта")]
+        elif named:
+            result.reply = named
+            result.validations = basic_checks(named.text, named.sources)
+            if any(c.status == "fail" for c in result.validations):
+                result.reply = None
+        if needs_question and not result.clarification and reason in {"rate_product_missing", "account_balance_unavailable"}:
+            human = True
+        candidate = result.reply
+        if candidate and result.clarification and body.history and body.history[-1].author == "agent":
+            if body.history[-1].text.strip().casefold() == result.clarification.casefold():
+                human = True
+        if candidate and not candidate.sources and not result.clarification:
+            human = True
+        clarification = result.clarification if not human else None
+        reply = candidate if not human and not clarification else None
+        status = "PASS" if reply else "CLARIFY" if clarification else "NEED_HUMAN"
+        if status != "NEED_HUMAN":
+            queue = "L1"
+        elif queue != "HITL":
+            queue = "L2"
+        if not result.validations:
+            result.validations = [verdict("policy", "Требуется ручная проверка")]
+        intents = list(dict.fromkeys(t.topic for t in tasks)) or [topic]
+        strategy = "ensemble" if self.gateway and result.attempts else "local"
+        trace = SupervisorTrace(status=status, strategy=strategy, intents=intents, attempts=result.attempts,
+            validations=result.validations, claims=result.claims, calculations=[asdict(c) for _, c in calculations],
+            models=result.models, revisions=result.revisions,
+            plan=[{"topic": t.topic, "tool": "calculator" if t.tool else "rag"} for t in tasks],
+            evidence=result.evidence)
+        if self.gateway:
+            versions = versions.model_copy(update={"model": self.gateway.model, "prompt": "ensemble-v1"})
+        return AgentResponse(category=classification.get("category") or "other", subcategory=topic,
+            complexity={"L1": "simple", "L2": "complex", "HITL": "escalation"}[queue],
+            priority="critical" if safety["is_blocked"] or reason == "suspected_fraud" else "high" if review else "normal",
+            intents=intents, confidence=float(bool(reply)), tone="neutral", language=safety.get("language") or "und",
+            safety_flags=[reason] if safety["is_blocked"] else [],
+            entities={} if blocked else extract_entities(question, classification.get("operation_intent")),
+            summary=TOPICS_BY_ID[topic].title if topic in TOPICS_BY_ID else "Обращение клиента",
+            reply=reply, operator_draft=draft_for_operator(candidate, topic, reason),
+            needs_clarification=bool(clarification), clarify_question=clarification,
+            usage=total_usage(self.planning_usage + result.usages), versions=versions, supervisor=trace,
+            routing=RoutingAdvice(first_queue=queue, reason=reason, requires_hitl_review=review,
+                answer_origin="public_knowledge" if reply else None, verified_plan=bool(reply)))
 
     def run(self, body, route, versions: Versions, *, force=False):
         if body.attachments_meta or not allowed(route):
@@ -359,7 +453,7 @@ class Supervisor:
         strategy = "multi_intent" if len(tasks) > 1 else "calculator" if tasks[0].tool else "reasoning_rag"
         def solve(task):
             try:
-                return self._calculate(task) if task.tool else self._answer(task, body, reasoning=strategy == "reasoning_rag")
+                return self._calculate(task) if task.tool else self._local_answer(task)
             except (ValueError, RuntimeError, OSError, ArithmeticError, KeyError):
                 return TaskResult(validations=[verdict("grounding", "Не удалось выполнить подзадачу")])
 

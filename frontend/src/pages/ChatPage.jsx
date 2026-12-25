@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, History, MessageCircle, Plus, Search, SendHorizontal, X } from 'lucide-react'
 import { getConversation, sendFeedback, sendMessage, waitForReply } from '../data/supportApi.js'
 
-const historyKey = 'gpb-support-threads'
 const tariffPath = '/v1/public/card-tariffs'
 const quickQuestions = ['Как заказать выписку по счёту?', 'Где найти чат поддержки банка в приложении?', 'Как увеличить лимит на переводы?']
 const ticketStatuses = {
@@ -17,7 +16,7 @@ const greeting = {
   text: 'Здравствуйте, Анна! Чем могу помочь?',
 }
 
-function readHistory() {
+function readHistory(historyKey) {
   try {
     const saved = JSON.parse(sessionStorage.getItem(historyKey) ?? '[]')
     return Array.isArray(saved)
@@ -73,8 +72,9 @@ function AnswerTools({ message }) {
   )
 }
 
-export function ChatPage({ onNavigate }) {
-  const [chats, setChats] = useState(readHistory)
+export function ChatPage({ onNavigate, session }) {
+  const historyKey = session.email ? `gpb-support-threads:${session.client_id}` : 'gpb-support-threads'
+  const [chats, setChats] = useState(() => readHistory(historyKey))
   const [activeId, setActiveId] = useState(() => chats[0]?.id ?? null)
   const [conversations, setConversations] = useState({})
   const [threads, setThreads] = useState({})
@@ -88,7 +88,8 @@ export function ChatPage({ onNavigate }) {
   const conversationId = activeChat?.conversationId
   const current = conversations[activeId]
   const { busy = false, retry, error, readError, optimistic } = threads[activeId] ?? {}
-  const messages = [greeting, ...(current?.messages ?? []), ...(optimistic ? [optimistic] : [])]
+  const welcome = session.name ? { ...greeting, text: `Здравствуйте, ${session.name.split(/\s+/)[0]}! Чем могу помочь?` } : greeting
+  const messages = [welcome, ...(current?.messages ?? []), ...(optimistic ? [optimistic] : [])]
 
   useEffect(() => {
     try {
@@ -96,7 +97,7 @@ export function ChatPage({ onNavigate }) {
     } catch {
       // The current session can continue if browser storage is unavailable or full.
     }
-  }, [chats])
+  }, [chats, historyKey])
 
   useEffect(() => {
     if (!activeId || !conversationId || busy) return

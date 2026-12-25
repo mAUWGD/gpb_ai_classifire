@@ -34,9 +34,7 @@ CASES = (
 )
 
 
-class LegacySupervisor:
-    def __init__(self, *args, **kwargs):
-        pass
+class LegacySupervisor(agent_module.Supervisor):
 
     def run(self, *args, **kwargs):
         return None

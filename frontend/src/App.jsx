@@ -7,7 +7,7 @@ import { ProfilePage } from './pages/ProfilePage.jsx'
 import { ChatPage } from './pages/ChatPage.jsx'
 import { TransfersPage } from './pages/TransfersPage.jsx'
 import { getProduct } from './data/products.js'
-import { getSession, login, logout } from './data/supportApi.js'
+import { getSession, login, logout, register } from './data/supportApi.js'
 import { OperatorPage } from './pages/OperatorPage.jsx'
 import { SignInPage } from './pages/SignInPage.jsx'
 import './App.css'
@@ -56,12 +56,18 @@ function ClientApp() {
     setError('')
   }
 
+  async function signUp(name, email, password) {
+    const authenticated = await register(name, email, password)
+    setError('')
+    setSession(authenticated)
+  }
+
   if (loading) return <div className="sign-in" role="status">Проверяем сессию…</div>
-  if (!session) return <SignInPage onSignIn={signIn} sessionError={error} />
-  return <Account onSignOut={signOut} />
+  if (!session) return <SignInPage onSignIn={signIn} onSignUp={signUp} sessionError={error} />
+  return <Account key={session.client_id} session={session} onSignOut={signOut} />
 }
 
-function Account({ onSignOut }) {
+function Account({ session, onSignOut }) {
   const [page, setPage] = useState('home')
   const [section, setSection] = useState(null)
 
@@ -86,8 +92,8 @@ function Account({ onSignOut }) {
   }
 
   return (
-    <Layout page={page} onNavigate={navigate} onSignOut={onSignOut}>
-      {page === 'home' && <HomePage onNavigate={navigate} />}
+    <Layout page={page} onNavigate={navigate} onSignOut={onSignOut} registered={Boolean(session.email)}>
+      {page === 'home' && <HomePage onNavigate={navigate} session={session} />}
       {page === 'products' && !section && (
         <ProductsPage onOpenProduct={openSection} />
       )}
@@ -104,10 +110,10 @@ function Account({ onSignOut }) {
           onBack={backFromProduct}
         />
       )}
-      {(page === 'profile' || page === 'history') && <ProfilePage onNavigate={navigate} historyView={page === 'history'} />}
-      {page === 'chat' && <ChatPage onNavigate={navigate} />}
-      {page === 'transfers' && <TransfersPage />}
-      {!validPages.includes(page) && <HomePage onNavigate={navigate} />}
+      {(page === 'profile' || page === 'history') && <ProfilePage onNavigate={navigate} historyView={page === 'history'} session={session} />}
+      {page === 'chat' && <ChatPage onNavigate={navigate} session={session} />}
+      {page === 'transfers' && <TransfersPage registered={Boolean(session.email)} onNavigate={navigate} />}
+      {!validPages.includes(page) && <HomePage onNavigate={navigate} session={session} />}
     </Layout>
   )
 }

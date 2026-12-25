@@ -123,6 +123,14 @@ def needs_nonpublic_information(normalized_text: str, topic: str | None) -> bool
                 and not _PAYMENT_SELF_SERVICE.search(normalized_text))
 
 
+def search_question(route):
+    text = route["normalized_text"]
+    if route["safety"].get("pii_types"):
+        text = re.sub(r"\s*(?:(?:телефон|тел\.|почта|e-?mail)[: ]+)?\[REDACTED:(?:email|phone)\][. ]*$",
+                      "", text, flags=re.I)
+    return text
+
+
 def matching_answer_topic(question: str) -> str | None:
     """Find one supported public FAQ intent with both product and question evidence."""
     text = normalize_topic_text(question)

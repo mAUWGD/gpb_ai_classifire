@@ -7,9 +7,10 @@
 - Запуск: `python scripts/setup_local_auth.py`, затем `docker compose up --build`. Фронтенд и клиентский API доступны через `https://localhost:5173`, Swagger API на `http://localhost:8000/docs`.
 - Тестовые клиенты: `GET /v1/demo/clients` (в демо-режиме). Известные: `CLI-237683` (premium), `CLI-000001` (mass), `CLI-000002` (private).
 - Токены для разработки: оператор `dev-operator`, старший оператор `dev-lead`, демо `dev-demo`. Админ создаётся бутстрап-токеном (раздел 8).
-- Вход через `POST /v1/auth/login` с JSON `{"client_id":"CLI-237683","password":"…"}`. API выдаёт cookie `support_session` с флагами `Secure`, `HttpOnly` и `SameSite=Strict`. Сессия живёт 8 часов.
-- `GET /v1/auth/me` проверяет текущую сессию. `POST /v1/auth/logout` отзывает её на сервере.
-- API берёт идентификатор клиента из сессии. Старый `X-Client-Id` доступен только при явном включении `DEMO_TRUST_CLIENT_HEADER=1` в демо-режиме.
+- Регистрация через `POST /v1/auth/register` с JSON `{"name":"Имя Фамилия","email":"client@example.test","password":"…"}`. Минимальная длина пароля — 12 символов. При успехе ответ `201` содержит `client_id`, `name`, `email`, `created_at`; повторный email даёт `409`.
+- Вход через `POST /v1/auth/login` с JSON `{"client_id":"CLI-237683","password":"…"}`. Для зарегистрированного клиента в `client_id` передаётся email или выданный ID. При регистрации и входе API выдаёт cookie `support_session` с флагами `Secure`, `HttpOnly` и `SameSite=Strict`. Сессия живёт 8 часов.
+- `GET /v1/auth/me` возвращает профиль текущей сессии (для демо-клиента — только `client_id`). `POST /v1/auth/logout` отзывает её на сервере.
+- API берёт идентификатор клиента из сессии. Старый `X-Client-Id` доступен только при явном включении `DEMO_TRUST_CLIENT_HEADER=1` в демо-режиме и только для идентификаторов вне пространства `CLI-REG-`.
 
 ## 2. Главный сценарий клиента
 

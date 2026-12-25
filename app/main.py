@@ -13,7 +13,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .client_auth import init_client_sessions, router as client_auth_router
-from .config import CLIENT_PASSWORD_HASH
 from .db import engine
 from .errors import ApiError, api_error_handler, http_exception_handler, unhandled_handler, validation_handler
 from .realtime import listen_forever
@@ -23,8 +22,7 @@ from .ws import router as ws_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Схема создаётся из db/init/001_schema.sql при первом старте контейнера db.
-    if CLIENT_PASSWORD_HASH:
-        await asyncio.to_thread(init_client_sessions)
+    await asyncio.to_thread(init_client_sessions)
     listener = asyncio.create_task(listen_forever())
     try:
         yield

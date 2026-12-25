@@ -14,7 +14,7 @@ from sqlalchemy.exc import OperationalError
 from starlette.websockets import WebSocketDisconnect
 
 from app import api, batch_api, client_auth, crm_client, main
-from app.models import ClientSession, Conversation, Event, Message, Request, Ticket, utcnow
+from app.models import ClientAccount, ClientSession, Conversation, Event, Message, Request, Ticket, utcnow
 from app.pipeline.policy import Decision
 from app.pipeline import worker
 
@@ -191,6 +191,42 @@ def test_session_cookie_is_secure_and_logout_revokes_it(local_login):
     assert http.get("/v1/auth/me", headers=replay).status_code == 401
     with sessions() as db:
         assert db.get(ClientSession, digest) is None
+
+
+def test_registration_persists_account_and_isolates_threads(backend):
+    http, sessions = backend
+    body = {"name": "Тестовый Клиент", "email": "Client@Example.test", "password": "unique-password-123"}
+
+    assert http.post("/v1/auth/register", json={**body, "password": "short"}).status_code == 400
+    assert http.post("/v1/auth/register", json={**body, "email": "invalid"}).status_code == 400
+    assert http.post("/v1/auth/register", json=body, headers={"Origin": "https://other.test"}).status_code == 403
+    response = http.post("/v1/auth/register", json=body)
+    assert response.status_code == 201
+    profile = response.json()
+    client_id = profile["client_id"]
+    assert client_id.startswith(client_auth.REGISTERED_PREFIX)
+    assert profile["email"] == "client@example.test"
+    assert profile["name"] == body["name"]
+    assert "password_hash" not in profile
+    assert http.get("/v1/auth/me").json() == profile
+    with sessions() as db:
+        account = db.get(ClientAccount, client_id)
+        assert account is not None
+        assert account.password_hash != body["password"]
+        assert client_auth._password_matches(body["password"], account.password_hash)
+    own = new_request(http, {})
+    assert http.post("/v1/auth/register", json={**body, "email": "client@example.test"}).status_code == 409
+    assert http.get("/v1/auth/me").json() == profile
+    assert http.post("/v1/auth/logout").status_code == 200
+    assert http.get("/v1/auth/me", headers={"X-Client-Id": client_id}).status_code == 401
+    assert http.post("/v1/auth/login", json={"client_id": profile["email"], "password": "wrong"}).status_code == 401
+    second = http.post("/v1/auth/register", json={**body, "email": "second@example.test"})
+    assert second.status_code == 201
+    assert second.json()["client_id"] != client_id
+    assert http.get(f"/v1/conversations/{own['conversation_id']}").status_code == 404
+    assert http.post("/v1/auth/login", json={"client_id": body["email"], "password": body["password"]}).json() == profile
+    assert http.get(f"/v1/conversations/{own['conversation_id']}").status_code == 200
+    assert http.post("/v1/auth/login", json={"client_id": client_id, "password": body["password"]}).json() == profile
 
 
 def test_websocket_rejects_cross_origin_foreign_threads_and_expired_session(local_login):

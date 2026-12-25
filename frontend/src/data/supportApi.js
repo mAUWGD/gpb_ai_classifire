@@ -35,6 +35,10 @@ export function login(clientId, password) {
   return request('/v1/auth/login', { body: { client_id: clientId, password } })
 }
 
+export function register(name, email, password) {
+  return request('/v1/auth/register', { body: { name, email, password } })
+}
+
 export function logout() {
   return request('/v1/auth/logout', { body: {} })
 }

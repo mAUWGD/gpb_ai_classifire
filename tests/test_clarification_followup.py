@@ -65,19 +65,20 @@ def test_short_reply_is_classified_by_model_then_answered_and_verified(monkeypat
             return completion(CLASSIFICATION)
         assert data["resolved_question"] == CLASSIFICATION["resolved_question"]
         if "answer" in data:
-            assert len(data["passages"]) == 1
-            assert "Для запроса выписки или справки" in data["passages"][0]["text"]
-            return completion({"fully_supported": True})
+            assert len(data["passages"]) >= 1
+            source = next(p for p in data["passages"] if "Для запроса выписки или справки" in p["text"])
+            return completion({"claims": [{"text": data["answer"], "passage_ids": [source["id"]]}],
+                               "checks": {k: [] for k in ("grounding","context","quality","policy","completeness")}})
         evidence = next(passage for passage in data["passages"] if "Для запроса выписки или справки" in passage["text"])
         return completion({"answer": "На сайте выписку скачать нельзя. Откройте «Главная» → «Чат поддержки» и направьте запрос.",
                            "passage_ids": [evidence["id"]]})
 
     result = process_followup(monkeypatch, "По счёту", handler)
-    assert len(seen) == 3
+    assert len(seen) == 6
     assert result.subcategory == "account_statement" and result.category == TOPICS_BY_ID["account_statement"].category
     assert result.routing.reason == "llm_followup_public_knowledge"
     assert result.reply and result.reply.sources
-    assert (result.usage.tokens_in, result.usage.tokens_out) == (90, 18)
+    assert (result.usage.tokens_in, result.usage.tokens_out) == (180, 36)
     assert decide(result, None, None, True).branch == "auto"
 
 
@@ -117,7 +118,9 @@ def test_safety_gate_error_fails_closed(monkeypatch):
 def test_model_route_and_mandatory_review_policy_are_enforced(monkeypatch, classification, expected):
     def handler(request):
         data = json.loads(json.loads(request.content)["messages"][1]["content"])
-        assert "topics" in data  # No answer generation after a human route.
+        if "topics" not in data:
+            assert expected == "l2"
+            return completion({"answer": "Вам нужна выписка за определённый период?", "passage_ids": []})
         return completion(classification)
 
     result = process_followup(monkeypatch, "По счёту", handler)

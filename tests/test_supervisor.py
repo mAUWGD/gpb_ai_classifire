@@ -170,13 +170,13 @@ def test_supervisor_corrects_rejected_draft_and_rechecks(monkeypatch):
         model = "fast"
         reasoning_model = "reasoning"
 
-        def compose(self, question, passages, *, reasoning, feedback, **kwargs):
+        def generate(self, body, question, passages, prompt, *, reasoning, feedback, **kwargs):
             calls.append((reasoning, feedback))
             return ComposedAnswer("Лимит на один перевод — 600 000 ₽.", (0,)), Usage(tokens_in=10)
 
         def audit(self, question, answer, passages, **kwargs):
             checks = {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}
-            if len(calls) == 1:
+            if len(calls) == 4:
                 checks["quality"] = [{"claim": answer, "reason": "Уточнить вид перевода",
                                       "recommended_action": "regenerate"}]
             return {"claims": [{"text": answer, "passage_ids": [0]}], "checks": checks}, Usage(tokens_in=8)
@@ -184,9 +184,13 @@ def test_supervisor_corrects_rejected_draft_and_rechecks(monkeypatch):
     supervisor = Supervisor(Gateway(), None, revision_limit=2)
     monkeypatch.setattr(supervisor, "_retrieve", lambda task, expanded: [passage])
     task = Task("Какой лимит одного перевода по СБП?", "transfer_security_limits")
-    result = supervisor._answer(task, request(task.text), reasoning=False)
+    from agent.ensemble import generate_reviewed
+    from agent.supervisor import TaskResult
+    result = TaskResult()
+    generate_reviewed(supervisor, request(task.text), task.text, lambda expanded: [passage],
+                      [], [], result, "standard_first_line_service")
     assert result.reply and result.attempts == 2 and len(result.revisions) == 1
-    assert calls[0] == (False, None) and calls[1][0] and "Уточнить" in calls[1][1]
+    assert calls[0] == (False, None) and calls[4][0] and "Уточнить" in calls[4][1] and len(calls) == 8
     assert all(v.status != "fail" for v in result.validations)
 
 
@@ -203,11 +207,10 @@ def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
         body = json.loads(request.content)
         payload = json.loads(body["messages"][1]["content"])
         calls.append(body["thinking"]["type"])
-        if payload.get("routing_reason") == "plan_intents":
-            result = {"parts": [q]}
-        elif "answer" in payload:
+        if "answer" in payload:
+            passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
             answer = payload["answer"]
-            result = {"claims": [{"text": answer, "passage_ids": [0]}],
+            result = {"claims": [{"text": answer, "passage_ids": [passage["id"]]}],
                       "checks": {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}}
         else:
             passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
@@ -223,7 +226,27 @@ def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
         response = service.post("/v1/process", json=request(q).model_dump()).raise_for_status().json()
     from app.pipeline.contract import AgentResponse
     answer = AgentResponse.model_validate(response)
-    assert answer.supervisor.status == "PASS" and answer.supervisor.strategy == "reasoning_rag"
+    assert answer.supervisor.status == "PASS" and answer.supervisor.strategy == "ensemble"
     assert "99 ₽" in answer.reply.text
-    assert "enabled" in calls and len(calls) == 3
+    assert len(calls) == 5
     assert decide(answer, None, "mass", False).branch == "auto"
+
+
+def test_partial_summary_requires_evidence_for_facts_and_rejects_waiting():
+    from agent.evidence import line_source
+    from agent.validators import summary_checks
+
+    ref, source = line_source("| Лимит на один перевод |")
+    passage = Passage("5.2", ref, source, "")
+    fact = "Лимит на один перевод — 600 000 ₽."
+    question = "Какой вид перевода вас интересует?"
+    text = fact + " " + question
+    checks = {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}
+    audit = {"claims": [{"text": fact, "passage_ids": [0]}, {"text": question, "passage_ids": []}],
+             "checks": checks}
+    results, _, sources = summary_checks(audit, text, [passage], [], clarification=True)
+    assert all(c.status != "fail" for c in results) and sources == [ref]
+    for unsupported in (text, "Ожидайте специалиста. Что вас интересует?"):
+        audit["claims"] = [{"text": unsupported, "passage_ids": []}]
+        results, _, _ = summary_checks(audit, unsupported, [passage], [], clarification=True)
+        assert any(c.status == "fail" for c in results)

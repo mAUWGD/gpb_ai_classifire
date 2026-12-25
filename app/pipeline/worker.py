@@ -16,10 +16,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from ..config import DELIVERY_POLL_S, MAX_ATTEMPTS, SLA_SWEEP_S, WORKER_LEASE_S, WORKER_POLL_S
-from ..crm_client import CrmClient, CrmUnavailable
+from ..client_auth import REGISTERED_PREFIX
+from ..crm_client import CrmClient, CrmContext, CrmUnavailable
 from ..db import SessionLocal, engine
 from ..knowledge_sources import citeable_sources, knowledge_version
-from ..models import Conversation, Delivery, Event, Message, Request, Ticket, Trace, new_id, utcnow
+from ..models import ClientAccount, Conversation, Delivery, Event, Message, Request, Ticket, Trace, new_id, utcnow
 from ..realtime import emit
 from .agent_client import AgentClient, AgentInvalid, AgentUnavailable
 from ..sla import sweep
@@ -136,6 +137,7 @@ def process(claim, agent: AgentClient, crm: CrmClient) -> None:
     exhausted = claim.attempts > MAX_ATTEMPTS
     with SessionLocal() as db:
         data = _load(db, claim.request_id)
+        account = db.get(ClientAccount, data["client_id"]) if data["client_id"].startswith(REGISTERED_PREFIX) else None
 
     crm_ctx, crm_degraded, crm_ms = None, False, 0
     agent_resp: AgentResponse | None = None
@@ -148,7 +150,14 @@ def process(claim, agent: AgentClient, crm: CrmClient) -> None:
     else:
         started = time.monotonic()
         try:
-            crm_ctx = crm.get_context(data["client_id"])
+            if account is not None:
+                now = utcnow()
+                months = (now.year - account.created_at.year) * 12 + now.month - account.created_at.month
+                if now.day < account.created_at.day:
+                    months -= 1
+                crm_ctx = CrmContext(account.client_id, account.name, "mass", max(0, months), ())
+            else:
+                crm_ctx = crm.get_context(data["client_id"])
         except CrmUnavailable:
             crm_degraded = True
         crm_ms = _ms(started)
@@ -299,14 +308,14 @@ def _execute(
         event_type = "routed_l2" if decision.branch == "l2" else "escalated"
         handoff_reason = decision.reason or decision.rule
         escalation_reason = handoff_reason
-    elif decision.branch == "clarify":
-        text_out = (resp.clarify_question if resp and resp.clarify_question else DEFAULT_CLARIFY)
-        conv_status = "awaiting_client"
-        event_type = "clarify_sent"
-    else:  # auto
-        text_out = resp.reply.text
-        conv_status = "open"
-        event_type = "auto_resolved"
+    else:  # L1: ответ, в том числе с вопросом клиенту
+        asking = decision.branch == "clarify"
+        if asking:
+            text_out = resp.clarify_question if resp and resp.clarify_question else DEFAULT_CLARIFY
+        else:
+            text_out = resp.reply.text
+        conv_status = "awaiting_client" if asking else "open"
+        event_type = "clarify_sent" if asking else "auto_resolved"
 
     text_out = mask_pii(text_out)
     msg = Message(

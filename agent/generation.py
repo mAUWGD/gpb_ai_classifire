@@ -22,7 +22,6 @@ _AFTER_QUESTION = re.compile(
     r"\?[!.\s]*(?!(?:(?:мне |это )?(?:нужно |нужна |надо )?для (?:работы|уч[её]бы|отч[её]та|бухгалтерии)"
     r"[.! ,]*)?(?:(?:заранее )?(?:спасибо|благодарю)[.! ]*)?$)\S", re.I,
 )
-_HANDOFF_DRAFT = "Здравствуйте! Специалист проверит детали обращения и сообщит результат в этом чате."
 _STRUCTURED_GUIDES = {"loan_catalog", "balance_navigation"}
 _PRIVATE_LOOKUP = re.compile(
     r"\b(?:чуж\w+|другого человека|(?:моей|мою|моих|своей|свою)\s+заявк\w*)\b"
@@ -113,6 +112,19 @@ def verified_reply(question: str, hits: list[Hit], subcategory: str) -> Reply | 
     return check_grounded_reply(question, hits, subcategory)[0]
 
 
-def draft_for_operator(grounded: Reply | None) -> Reply:
-    """Provide an editable handoff draft without inventing account or operation status."""
-    return grounded or Reply(text=_HANDOFF_DRAFT, grounding=0.0)
+def draft_for_operator(grounded: Reply | None, topic="", reason="") -> Reply:
+    if grounded:
+        return grounded
+    if reason == "suspected_fraud":
+        text = "Вы сейчас сохраняете доступ к карте и приложению? Уточните, какую операцию вы не узнаёте. Не присылайте коды и реквизиты."
+    elif "transfer" in topic or "refund" in topic:
+        text = "Уточните, пожалуйста, вид операции и какой статус вы видите в истории. Это поможет определить следующий шаг."
+    elif "loan" in topic or "deposit" in topic:
+        text = "Подскажите название продукта и какой пункт условий вы хотите проверить. Номер договора присылать не нужно."
+    elif "card" in topic:
+        text = "Уточните, пожалуйста, речь о дебетовой или кредитной карте и что отображается в разделе карты?"
+    elif reason == "troubleshooting_exhausted" or "login" in topic or "app_" in topic:
+        text = "Уточните модель устройства, версию ОС и на каком шаге возникает ошибка. Какой текст вы видите на экране?"
+    else:
+        text = "Подскажите, какой результат вы ожидали и что видите сейчас? Опишите ситуацию без паролей, кодов и полных реквизитов."
+    return Reply(text=text, grounding=0.0)

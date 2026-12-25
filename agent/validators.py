@@ -114,7 +114,12 @@ def basic_checks(text, sources, *, plan=None, calculation=None, safe=True, compl
     return [check() for check in checks]
 
 
-def audit_checks(audit, text, passages):
+def _numbers(value):
+    compact = re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?:\D|$))", "", value)
+    return {Decimal(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", compact)}
+
+
+def audit_checks(audit, text, passages, *, calculations=()):
     """Validate the independent model's schema, claim coverage and references."""
     invalid = [verdict(name, "Проверка не вернула полный структурированный результат") for name in NAMES if name != "math"]
     if not isinstance(audit, dict) or set(audit) != {"claims", "checks"}:
@@ -131,17 +136,18 @@ def audit_checks(audit, text, passages):
                 raise ValueError
             span, ids = claim["text"], claim["passage_ids"]
             if (not isinstance(span, str) or not span.strip() or span not in remaining
-                    or not isinstance(ids, list) or not ids
+                    or not isinstance(ids, list) or (not ids and not span.strip().endswith("?"))
                     or any(type(i) is not int or not 0 <= i < len(passages) for i in ids)):
                 raise ValueError
+            if not ids and re.search(r"[.!?]\s+\w", span.strip()):
+                return invalid, []
             remaining = remaining.replace(span, "", 1)
             originals = [source_text(source) for i in ids
                          for source in (passages[i].source, *passages[i].related_sources)]
-            def numbers(value):
-                compact = re.sub(r"(?<=\d)[ \u00a0](?=\d{3}(?:\D|$))", "", value)
-                return {n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)?", compact)}
-            digits = numbers(span)
-            supported = numbers("\n".join(originals))
+            digits = _numbers(span)
+            supported = _numbers("\n".join(originals))
+            for calculation in calculations:
+                supported.update(Decimal(value) for value in calculation.result.values())
             if digits - supported:
                 checks["grounding"].append({"claim": span, "reason": "Число отсутствует в источнике",
                                             "recommended_action": "repeat_retrieval"})
@@ -161,3 +167,30 @@ def audit_checks(audit, text, passages):
         return outcomes, mapped
     except (ValueError, TypeError, KeyError, AttributeError):
         return invalid, []
+
+
+def summary_checks(audit, text, passages, calculations, *, clarification=False):
+    reviews, claims = audit_checks(audit, text, passages, calculations=[c for _, c in calculations])
+    sources = list(dict.fromkeys(source for claim in claims for source in claim["sources"]))
+    for passage in passages:
+        if passage.source in sources:
+            sources.extend(ref for ref in passage.related_sources if ref not in sources)
+    checks = {check.validator: check for check in basic_checks(text, sources)}
+    if clarification and not sources and claims and all(c["claim"].strip().endswith("?") for c in claims):
+        checks["grounding"] = verdict("grounding", applicable=False)
+    for check in reviews:
+        if check.status == "fail" and checks[check.validator].status != "fail":
+            checks[check.validator] = check
+    if re.search(r"\b(?:ожидайте|дождитесь|подождите)\b.{0,50}(?:оператор|специалист)|"
+                 r"\b(?:переда[мю]|переведу)\b.{0,45}(?:оператор|специалист)", text, re.I):
+        checks["quality"] = verdict("quality", "Дайте ответ по существу вместо обещания перевода")
+
+    for plan, calculation in calculations:
+        check = validate_math(plan, calculation)
+        required = {Decimal(value) for value in calculation.result.values()}
+        if not required <= _numbers(text):
+            check = verdict("math", "В ответе пропущен или изменён результат калькулятора")
+        checks["math"] = check
+        if check.status == "fail":
+            break
+    return list(checks.values()), claims, sources
