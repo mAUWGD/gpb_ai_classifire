@@ -41,7 +41,7 @@ PUBLIC_REFERENCE_SECTIONS = frozenset({
     "6.1", "6.2", "6.4", "6.5", "6.6", "6.7", "6.8",
 })
 _HEADING = re.compile(r"^#{2,4}\s+(\d+(?:\.\d+)*)\.\s+(.+)$")
-_WORKED_EXAMPLE = re.compile(r"(?:^|\()\s*учебный пример\b", re.I)
+_WORKED_EXAMPLE = re.compile(r"(?:^|\()\s*учебный пример\b|\bпример для вклада\b", re.I)
 _TABLE_HEADER = re.compile(r"^(\|[^\n]+)\n\|\s*:?-+")
 _DEPOSIT_QUERY_FORMS = re.compile(r"\bставк\w*\b|\bвклад\w*\b|\bдепозит\w*\b")
 _ABROAD_FORMS = re.compile(r"\b(?:за границ\w*|за рубеж\w*)\b")
@@ -271,7 +271,7 @@ def _passages(document: str) -> list[Passage]:
             flush()
             worked_example = True
             example_intro = (number, line.strip())
-        elif worked_example and line.startswith("Обратите внимание:"):
+        elif worked_example and line.startswith("Обратите внимание"):
             flush()
             worked_example = False
         guide_lines[(section, line.strip())] = number

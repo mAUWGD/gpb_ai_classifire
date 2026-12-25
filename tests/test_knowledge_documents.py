@@ -73,3 +73,18 @@ def test_faq_from_separate_word_paragraphs(tmp_path):
     index = KnowledgeIndex(corpus.text, corpus.additional_public_sections)
     faq = [p for p in index.passages if p.answer_topic == "deposit_rates"]
     assert len(faq) == 1 and faq[0].text == "Условия вклада доступны в каталоге."
+
+
+def test_nested_word_heading_preserves_parent_section(tmp_path):
+    write_docx(tmp_path / "01-Карты.docx", [
+        ("Банковские карты",), ("2. Дебетовые карты",),
+        ("2.1. Тарифы обслуживания дебетовых карт",),
+        [["Параметр", "Значение"], ["Обслуживание", "99 ₽"]],
+        ("3. Кредитные карты",), ("3.2. Как работает льготный период",),
+        "Условия грейс-периода.",
+    ])
+    from agent.retrieval import KnowledgeIndex
+    corpus = load_knowledge(tmp_path)
+    index = KnowledgeIndex(corpus.text, corpus.additional_public_sections)
+    assert any(p.section == "2.2" and "99 ₽" in p.text for p in index.passages)
+    assert any(p.section == "2.3" and "Условия грейс-периода" in p.text for p in index.passages)

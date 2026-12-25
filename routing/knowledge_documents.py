@@ -136,6 +136,8 @@ def _section_for(text, heading, domain):
     match = _NUMBERED.match(text)
     title = match[2] if match else text
     normalized = _normalized(title)
+    if domain == "4" and normalized == "кредитные продукты":
+        return "4.1", title
     exact = [key for key, value in _TITLES.items() if _normalized(value) == normalized
              and (not domain or key.split(".")[0] == domain)]
     if exact:
@@ -214,6 +216,21 @@ def _load(directory, signature):
                     add("| " + " | ".join(row + [""] * (width - len(row))) + " |", f"{origin}, строка {index + 1}")
                     if index == 0:
                         add("| " + " | ".join(["---"] * width) + " |", origin)
+                add("", origin)
+                continue
+            numbered = _NUMBERED.match(value)
+            if heading and numbered and "." in numbered[1] and domain and section != domain:
+                # Word documents restart numbering in each file. A Heading2 like
+                # 2.1 belongs to the preceding top-level section, not 2.1 of the corpus.
+                title = numbered[2]
+                if domain == "4" and section in {"4.1", "4.2"} and re.search(r"за[её]мщик|документ", title, re.I):
+                    if section != "4.2":
+                        section = "4.2"
+                        add(f"### 4.2. {title}", origin)
+                    else:
+                        add(f"**{title}**", origin)
+                else:
+                    add(f"**{title}**", origin)
                 add("", origin)
                 continue
             key, title = _section_for(value, heading, domain)

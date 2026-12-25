@@ -74,6 +74,17 @@ def line_source(prefix):
     for i, line in enumerate(document(), 1):
         if line.startswith(prefix):
             return f"source/knowledge#L{i}", line
+    # Word list formatting and punctuation may differ from the expected label.
+    # Require a unique normalized prefix and still return the original evidence.
+    def label(value):
+        return re.sub(r"[\s:.;]+", " ", value.lstrip("- •*").casefold().replace("ё", "е")).strip()
+    expected = label(prefix)
+    if expected:
+        matches = [(i, line) for i, line in enumerate(document(), 1)
+                   if label(line).startswith(expected)]
+        if len(matches) == 1:
+            i, line = matches[0]
+            return f"source/knowledge#L{i}", line
     raise ValueError("Knowledge condition missing")
 
 
