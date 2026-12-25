@@ -50,6 +50,10 @@ class ValidationResult(BaseModel):
 
 
 class SupervisorTrace(BaseModel):
+    response_type: Literal["clarification", "final_answer"] | None = None
+    classified_type: Literal["clarification", "final_answer"] | None = None
+    validator_route: Literal["L1", "L2", "HITL"] | None = None
+    validator_reason: str | None = None
     status: Literal["PASS", "REVISE", "CLARIFY", "NEED_HUMAN"]
     strategy: str
     attempts: int = 0

@@ -78,14 +78,13 @@ def resolve_followup(body, gateway, deadline):
             classification, usage = gateway.classify_followup(body, deadline=deadline)
             risk = _mandatory_review(text, classification)
     topic = TOPICS_BY_ID.get(classification.subcategory) if classification else None
-    queue = classification.first_queue if classification else "L2"
-    reason = "llm_followup_specialist"
-    if risk or queue == "HITL":
+    suggested_queue = classification.first_queue if classification else "L2"
+    queue = "L1" if gateway or named else "L2"
+    reason = "llm_followup_pending_validation" if queue == "L1" else "llm_followup_specialist"
+    if risk or suggested_queue == "HITL":
         queue, reason = "HITL", risk or "llm_followup_hitl"
-    elif queue == "L1" and topic and classification.operation_intent in {"other", "procedure"}:
+    elif suggested_queue == "L1" and topic and classification.operation_intent in {"other", "procedure"}:
         reason = "llm_followup_public_knowledge"
-    else:
-        queue = "L2"
     return {
         "followup": True, "safety": safety, "first_queue": queue, "reason": reason,
         "normalized_text": classification.resolved_question if classification else text,

@@ -3,6 +3,7 @@
 import re
 from datetime import date, datetime
 from decimal import Decimal
+from routing.safegate import redact_pii
 
 
 _PREFIX = r"₽|€|\$|rub\b|usd\b|eur\b"
@@ -25,6 +26,35 @@ _PRODUCT_TAIL = re.compile(
     r"(?:\d{1,12}[*•●×]+\s*|[*•●×]+\s*|[,–—:]?\s*последн\w+\s+(?:четыре|4)\s+цифр\w*\s*[:–—]?\s*)"
     r"(?P<tail>\d{4})(?!\w)", re.IGNORECASE,
 )
+_BARE_INVESTMENT = re.compile(
+    r"\b(?:вложить|инвестировать|разместить|положить)\s+(?:сумму\s+)?"
+    r"(?:не\s+(?:\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,3}|\d{1,12})\s*,?\s*а\s+)?"
+    r"(?P<number>\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,3}|\d{1,12})(?P<fraction>[.,]\d{1,2})?"
+    r"(?:\s*(?P<scale>тыс(?:яч\w*)?\.?|млн\.?|миллион\w*))?"
+    r"(?!\d|[.,]\d|\s+\d|\s*[*•●×])", re.I,
+)
+
+
+def financial_amounts(text: str) -> list[dict]:
+    """Expose only amounts from explicitly financial wording after PII redaction."""
+    masked = redact_pii(text)
+    amounts = [item for item in extract_entities(masked).get("amounts", [])
+               if 0 < item["value"] < 10**12]
+    explicit_spans = [m.span() for m in _AMOUNT.finditer(masked)]
+    for match in _BARE_INVESTMENT.finditer(masked):
+        if any(start <= match.start("number") < end for start, end in explicit_spans):
+            continue
+        amount = Decimal(re.sub(r"\s", "", match["number"]) + (match["fraction"] or "").replace(",", "."))
+        scale = (match["scale"] or "").casefold()
+        if scale:
+            amount *= 1000 if scale.startswith("тыс") else 1_000_000
+        if not 0 < amount < 10**12:
+            continue
+        item = {"value": int(amount) if amount == amount.to_integral_value() else float(amount),
+                "currency": None}
+        if item not in amounts:
+            amounts.append(item)
+    return amounts
 
 
 def _currency(value: str) -> str:

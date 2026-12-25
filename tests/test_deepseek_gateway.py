@@ -17,12 +17,10 @@ def completion(content, reason="stop") -> httpx.Response:
     })
 
 
-def review(data, ids, *, reject=False):
-    checks = {name: [] for name in ("grounding", "context", "quality", "completeness", "policy")}
-    if reject:
-        checks["grounding"].append({"claim": data["answer"], "reason": "Нет подтверждения",
-                                    "recommended_action": "repeat_retrieval"})
-    return completion(json.dumps({"claims": [{"text": data["answer"], "passage_ids": ids}], "checks": checks}))
+def review(data, ids, *, reject=False, classified_type="final_answer"):
+    assert "response_type" not in data
+    return completion(json.dumps({"route": "L2" if reject else "L1", "classified_type": classified_type,
+                                  "reason": "Нет подтверждения" if reject else "Ответ корректен", "passage_ids": ids}))
 
 
 @pytest.mark.parametrize(("content", "finish", "selected"), [
@@ -82,7 +80,7 @@ def test_redacted_declarative_request_can_use_public_search(monkeypatch):
         if "answer" in payload:
             return review(payload, [next(p["id"] for p in payload["passages"] if "Сформировать или скачать" in p["text"])])
         index = next(p["id"] for p in payload["passages"] if "Сформировать или скачать" in p["text"])
-        return completion(json.dumps({"answer": "Скачать документ напрямую на сайте нельзя.", "passage_ids": [index]}))
+        return completion(json.dumps({"response_type": "final_answer", "answer": "Скачать документ напрямую на сайте нельзя.", "passage_ids": [index]}))
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
@@ -187,7 +185,7 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
             return review(data, [0])
         if "drafts" in data:
             assert len(data["drafts"]) == 3
-        return completion(json.dumps({"answer": rephrased, "passage_ids": [0]}))
+        return completion(json.dumps({"response_type": "final_answer", "answer": rephrased, "passage_ids": [0]}))
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
@@ -266,7 +264,7 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
         matches = [p for p in data["passages"] if prefix in p["text"]]
         assert matches, data
         selected_texts[:] = [p["text"] for p in matches]
-        return completion(json.dumps({"answer": draft, "passage_ids": [p["id"] for p in matches]}))
+        return completion(json.dumps({"response_type": "final_answer", "answer": draft, "passage_ids": [p["id"] for p in matches]}))
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
@@ -292,10 +290,10 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
         personal = process(service, "Какие документы приложены к моей заявке на ипотеку?", "personal")
         private = process(service, next(iter(valid_answers)), "private", client={"segment": "private", "tenure_months": 2})
 
-    assert checked_questions == [*valid_answers, *([unsupported_question] * 3)]
+    assert checked_questions == [*valid_answers, unsupported_question]
     assert outbound_questions == [q for q in checked_questions for _ in range(4)]
     assert all(answer.reply is None for answer in (unknown, risk, phishing, personal, private))
-    assert unknown.operator_draft and unknown.operator_draft.text != unsupported_answer
+    assert unknown.operator_draft and unknown.operator_draft.text == unsupported_answer
     assert decide(risk, None, None, False).branch == "escalated"
     assert decide(phishing, None, None, False).reason == "suspected_fraud"
 
@@ -313,7 +311,7 @@ def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch
         if "answer" in body:
             assert body["answer"] == answer_text
             return review(body, [0])
-        return completion(json.dumps({"answer": answer_text, "passage_ids": [0]}))
+        return completion(json.dumps({"response_type": "final_answer", "answer": answer_text, "passage_ids": [0]}))
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
@@ -327,6 +325,34 @@ def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch
     assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L435"]
     assert len(seen) == 5
     assert decide(answer, None, None, False).branch == "auto"
+
+
+@pytest.mark.parametrize(("route", "branch"), [("L2", "l2"), ("HITL", "escalated")])
+def test_validator_handoff_preserves_exact_summary(monkeypatch, route, branch):
+    summary = "Уточните, пожалуйста, за какой период нужна выписка."
+    calls = []
+
+    def handle(request):
+        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        if "answer" in data:
+            calls.append("audit")
+            return completion(json.dumps({"route": route, "classified_type": "clarification",
+                                          "reason": "Требуется сотрудник", "passage_ids": []}))
+        calls.append("summary" if "drafts" in data else "draft")
+        return completion(json.dumps({"answer": summary, "response_type": "clarification", "passage_ids": []}))
+
+    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    with TestClient(app) as service:
+        answer = AgentResponse.model_validate(service.post("/v1/process", json={
+            "request_id": "handoff", "trace_id": "handoff", "conversation_id": "handoff",
+            "idempotency_key": "handoff", "text": "Как заказать выписку по счёту?", "channel": "web_chat",
+        }).raise_for_status().json())
+    assert answer.routing.first_queue == route and answer.supervisor.validator_route == route
+    assert decide(answer, None, None, False).branch == branch
+    assert answer.reply is None and not answer.needs_clarification
+    assert answer.operator_draft.text == summary
+    assert calls == ["draft"] * 3 + ["summary", "audit"]
 
 
 def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(monkeypatch):
@@ -349,8 +375,8 @@ def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(mon
         if data["question"] == "Сколько денег на балансе?":
             assert data["routing_reason"] == "account_balance_unavailable"
             if "answer" in data:
-                return review(data, [])
-            return completion(json.dumps({"answer": clarification, "passage_ids": []}))
+                return review(data, [], classified_type="clarification")
+            return completion(json.dumps({"response_type": "clarification", "answer": clarification, "passage_ids": []}))
         assert data["history"][-2:] == [
             {"author": "client", "text": "Сколько денег на балансе?"},
             {"author": "agent", "text": clarification},
@@ -358,7 +384,7 @@ def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(mon
         assert data["question"] == "Как заказать выписку по счёту?"
         if "answer" in data:
             return review(data, [0])
-        return completion('{"answer": "Обратитесь через «Главная» → «Чат поддержки», на сайте скачать выписку нельзя.", "passage_ids": [0]}')
+        return completion('{"response_type":"final_answer","answer": "Обратитесь через «Главная» → «Чат поддержки», на сайте скачать выписку нельзя.", "passage_ids": [0]}')
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
@@ -406,7 +432,7 @@ def test_invalid_or_unnecessary_clarification_is_not_sent(monkeypatch, content):
     assert not answer.needs_clarification and not answer.clarify_question
     assert decide(answer, None, None, False).branch == "l2"
 
-@pytest.mark.parametrize("fault", [None, "bad_binding", "wrong_sum"])
+@pytest.mark.parametrize("fault", [None, "bad_argument", "wrong_tool", "wrong_sum"])
 def test_tool_call_and_summary_validation(monkeypatch, fault):
     from threading import Barrier
 
@@ -419,16 +445,26 @@ def test_tool_call_and_summary_validation(monkeypatch, fault):
 
     def handle(request):
         body = json.loads(request.content)
-        data = json.loads(body["messages"][1]["content"])
-        if "tools" in body:
+        data = json.loads(body["messages"][-1]["content"])
+        if "planning_tasks" in data:
+            stages.append("planning")
+            assert body["thinking"]["type"] == "disabled"
+            return completion('{"steps":["Проверить параметры расчёта"]}')
+        assert body["thinking"]["type"] == "disabled"
+        if body.get("tool_choice") == "auto":
             stages.append("calculator")
-            name = body["tools"][0]["function"]["name"]
-            assert name == "calculate_deposit_income"
-            assert "100 000" not in str(data)
-            args = data["bindings"]
-            if fault == "bad_binding":
+            names = {t["function"]["name"] for t in body["tools"]}
+            assert names == {"calculate_deposit_income", "calculate_capitalization", "calculate_savings_income",
+                             "calculate_loan_payment", "calculate_transfer_fee", "calculate_cashback"}
+            assert "bindings" not in data
+            assert any(f["description"] == "Начальная сумма в рублях" and f["value"] == "100000"
+                       for f in data["calculation_facts"])
+            args = {"principal": "100000.00", "annual_rate": "12", "start": "2026-01-01",
+                    "end": "2026-07-01", "cashflows": [], "payout": "at_end"}
+            if fault == "bad_argument":
                 args["principal"] = "500000"
-            tool = {"type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
+            name = "calculate_capitalization" if fault == "wrong_tool" else "calculate_deposit_income"
+            tool = {"id": "call_finance_1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
             return httpx.Response(200, json={"choices": [{"finish_reason": "tool_calls",
                                                          "message": {"tool_calls": [tool]}}]})
         assert data["calculations"][0]["result"]["income"] == "5950.68"
@@ -437,10 +473,18 @@ def test_tool_call_and_summary_validation(monkeypatch, fault):
             assert data["answer"] == summary
             assert "drafts" not in data
             return review(data, [0])
+        assert body["tool_choice"] == "none"
+        assistant = next(m for m in body["messages"] if m["role"] == "assistant")
+        tool_result = next(m for m in body["messages"] if m["role"] == "tool")
+        assert assistant["tool_calls"][0]["id"] == tool_result["tool_call_id"] == "call_finance_1"
+        assert json.loads(assistant["tool_calls"][0]["function"]["arguments"])["principal"] == "100000.00"
+        native_result = json.loads(tool_result["content"])
+        assert native_result["parameters"]["principal"] == "100000.00"
+        assert native_result["result"]["income"] == "5950.68"
         if "drafts" in data:
             stages.append("summary")
             assert len(data["drafts"]) == 3
-            return completion(json.dumps({"answer": summary, "passage_ids": [0]}))
+            return completion(json.dumps({"response_type": "final_answer", "answer": summary, "passage_ids": [0]}))
         prompts.add(body["messages"][0]["content"])
         barrier.wait()
         return completion(json.dumps({"answer": "Черновик расчёта.", "passage_ids": [0]}))
@@ -455,10 +499,10 @@ def test_tool_call_and_summary_validation(monkeypatch, fault):
             "text": "Рассчитайте доход по вкладу 100 000 ₽ под 12% годовых с 01.01.2026 по 01.07.2026 без капитализации",
         })
         result = AgentResponse.model_validate(response.raise_for_status().json())
-    if fault == "bad_binding":
-        assert stages == ["calculator"] and not result.supervisor.calculations
+    if fault in ("bad_argument", "wrong_tool"):
+        assert stages == ["planning", "calculator"] and not result.supervisor.calculations
     else:
-        assert len(prompts) == 3 and stages == ["calculator", "summary", "audit"]
+        assert len(prompts) == 3 and stages == ["planning", "calculator", "summary", "audit"]
         assert result.supervisor.calculations[0]["result"]["total"] == "105950.68"
     if fault:
         assert not result.reply and decide(result, None, None, False).branch == "l2"

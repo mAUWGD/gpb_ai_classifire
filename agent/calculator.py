@@ -215,6 +215,47 @@ class ParameterGate:
             raise ParameterError("Некорректный список изменений остатка")
 
 
+def tool_schemas():
+    """Native function schemas for the complete read-only calculator catalogue."""
+    descriptions = {
+        "calculate_deposit_income": "Доход по вкладу с отдельной выплатой процентов без капитализации.",
+        "calculate_capitalization": "Доход по вкладу с ежемесячной капитализацией процентов.",
+        "calculate_savings_income": "Доход накопительного счёта по ежедневным остаткам.",
+        "calculate_loan_payment": "Аннуитетный платёж, переплата и общая сумма кредитных платежей.",
+        "calculate_transfer_fee": "Комиссия и итоговая сумма перевода по подтверждённому тарифу.",
+        "calculate_cashback": "Кешбэк по подходящим покупкам с учётом уже начисленных бонусов и лимита.",
+    }
+    labels = {
+        "principal": "Начальная сумма в рублях", "annual_rate": "Точная годовая ставка в процентах",
+        "amount": "Сумма перевода или подходящих покупок в рублях", "rate": "Точная ставка комиссии или кешбэка в процентах",
+        "months": "Срок кредита в целых месяцах", "minimum_balance": "Неснижаемый остаток в рублях",
+        "minimum_fee": "Минимальная комиссия в рублях", "maximum_fee": "Максимальная комиссия в рублях",
+        "free_remaining": "Остаток бесплатного лимита в рублях", "maximum_transfer": "Лимит одного перевода в рублях",
+        "monthly_cap": "Месячный лимит кешбэка", "already_earned": "Бонусы, уже начисленные за месяц",
+    }
+    properties = {key: {"type": "string", "description": label + ". Передавай фактическое десятичное значение."}
+                  for key, label in labels.items()}
+    properties.update({
+        "start": {"type": "string", "description": "Дата начала, YYYY-MM-DD"},
+        "end": {"type": "string", "description": "Дата окончания, YYYY-MM-DD"},
+        "payout": {"type": "string", "enum": ["monthly", "at_end"]},
+        "payment_type": {"type": "string", "enum": ["annuity"]},
+        "eligible": {"type": "boolean", "description": "Подтверждена ли применимость кешбэка"},
+        "excess_only": {"type": "boolean", "description": "Комиссия только с превышения, если это подтверждено тарифом"},
+        "cashflows": {"type": "array", "description": "Подтверждённые пополнения и снятия; снятие отрицательное.",
+                      "items": {"type": "object", "additionalProperties": False, "required": ["date", "amount"],
+                                "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"},
+                                               "amount": {"type": "string", "description": "Сумма в рублях со знаком"}}}},
+    })
+    return [{"type": "function", "function": {
+        "name": name, "description": descriptions[name],
+        "parameters": {"type": "object", "additionalProperties": False,
+                       "required": sorted(ParameterGate.REQUIRED[name]),
+                       "properties": {key: properties[key] for key in
+                                      sorted(ParameterGate.REQUIRED[name] | ParameterGate.OPTIONAL[name])}},
+    }} for name in TOOLS]
+
+
 def call_tool(name, parameters, sources):
     ParameterGate.check(name, parameters, sources)
     with localcontext() as ctx:

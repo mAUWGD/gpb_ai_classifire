@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from agent.calculator import Calculation, ParameterError, add_months, call_tool, decimal
+from agent.calculator import Calculation, ParameterError, ParameterGate, add_months, call_tool, decimal
 from agent.entities import _AMOUNT, _currency, extract_entities
 from agent.evidence import line_source, metadata, table_rows
 from routing.knowledge_taxonomy import normalize_topic_text
@@ -23,6 +23,71 @@ class CalculationPlan:
 
 class NeedParameters(ParameterError):
     pass
+
+
+def calculation_facts(plan):
+    """Provide factual context, without selecting a function or prescribing its argument keys."""
+    labels = {
+        "principal": "Начальная сумма в рублях", "annual_rate": "Годовая ставка, проценты",
+        "start": "Дата начала периода", "end": "Дата окончания периода",
+        "cashflows": "Изменения остатка по датам (снятия отрицательные)", "minimum_balance": "Неснижаемый остаток",
+        "payout": "Порядок выплаты процентов (monthly — ежемесячно, at_end — в конце срока)",
+        "months": "Срок кредита в месяцах", "payment_type": "Тип платежей (annuity — аннуитет)",
+        "amount": "Сумма перевода или подходящих покупок в рублях", "rate": "Ставка комиссии или кешбэка в процентах",
+        "minimum_fee": "Минимальная комиссия", "maximum_fee": "Максимальная комиссия",
+        "free_remaining": "Остаток бесплатного лимита", "maximum_transfer": "Лимит одного перевода",
+        "monthly_cap": "Месячный лимит кешбэка", "already_earned": "Уже начисленные бонусы",
+        "eligible": "Подтверждена применимость кешбэка", "excess_only": "Комиссия только с превышения",
+    }
+    return [{"description": labels[key], "value": value, "sources": plan.sources[key]}
+            for key, value in plan.parameters.items()]
+
+
+def checked_tool_arguments(name, arguments, plan):
+    """Check the model's actual values against independently extracted facts.
+
+    Never substitute the verifier's values for arguments chosen by the model.
+    """
+    if name != plan.tool or not isinstance(arguments, dict):
+        raise ParameterError("Инструмент не соответствует подтверждённому сценарию")
+    optional_defaults = {"cashflows": [], "minimum_balance": "0", "minimum_fee": "0",
+                         "maximum_fee": "1000000000000", "free_remaining": "0",
+                         "maximum_transfer": "1000000000000"}
+    expected = plan.parameters
+    if not ParameterGate.REQUIRED[name] <= arguments.keys() <= expected.keys():
+        raise ParameterError("Неполный или неподтверждённый набор аргументов инструмента")
+
+    def checked(value, reference, key):
+        if isinstance(reference, bool):
+            if type(value) is not bool or value != reference:
+                raise ParameterError(f"Аргумент {key} не подтверждён")
+            return value
+        if isinstance(reference, list):
+            if not isinstance(value, list) or len(value) != len(reference):
+                raise ParameterError(f"Аргумент {key} не подтверждён")
+            return [checked(v, r, key) for v, r in zip(value, reference)]
+        if isinstance(reference, dict):
+            if not isinstance(value, dict) or set(value) != set(reference):
+                raise ParameterError(f"Аргумент {key} не подтверждён")
+            return {k: checked(value[k], v, k) for k, v in reference.items()}
+        if isinstance(reference, str) and re.fullmatch(r"-?\d+(?:\.\d+)?", reference):
+            try:
+                if type(value) not in (int, str, Decimal) or len(str(value)) > 64:
+                    raise ValueError
+                number = Decimal(value)
+                if not number.is_finite() or number != Decimal(reference):
+                    raise ValueError
+                return str(number)
+            except (ValueError, ArithmeticError):
+                raise ParameterError(f"Аргумент {key} не совпадает с подтверждённым значением") from None
+        if type(value) != type(reference) or value != reference:
+            raise ParameterError(f"Аргумент {key} не подтверждён")
+        return value
+
+    for key in expected.keys() - arguments.keys():
+        if key not in optional_defaults or expected[key] != optional_defaults[key]:
+            raise ParameterError(f"Пропущен подтверждённый аргумент {key}")
+    return {key: checked(value, expected[key], key) for key, value in arguments.items()}
 
 
 def _one(pattern, text):

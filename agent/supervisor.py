@@ -2,11 +2,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import date
+from decimal import Decimal
+import json
 import os
 import re
 from time import monotonic
 
-from agent.calculation_plan import NeedParameters, calculator_topic, plan_calculation
+from agent.calculation_plan import NeedParameters, calculation_facts, calculator_topic, checked_tool_arguments, plan_calculation
 from agent.calculator import ParameterError, call_tool
 from agent.ensemble import generate_reviewed
 from agent.followup import resolve_followup
@@ -14,7 +16,7 @@ from agent.retrieval import Passage, load_knowledge_index, matching_answer_topic
 from agent.public_guides import guide_for
 from agent.evidence import EvidenceGate, hybrid_search, metadata, source_text
 from agent.entities import extract_entities
-from agent.generation import draft_for_operator, eligible_public_question, faq_evidence
+from agent.generation import draft_for_operator, faq_evidence
 from agent.validators import NAMES, basic_checks, validate_math, verdict
 from app.pipeline.contract import (
     AgentResponse, Reply, RoutingAdvice, SupervisorTrace, Usage, Versions,
@@ -66,6 +68,13 @@ class Task:
 
 @dataclass
 class TaskResult:
+    response_type: str | None = None
+    validator_route: str | None = None
+    classified_type: str | None = None
+    validator_reason: str | None = None
+    review_queue: str | None = None
+    operator_draft: Reply | None = None
+    tool_messages: list[dict] = field(default_factory=list)
     reply: Reply | None = None
     validations: list = field(default_factory=list)
     claims: list = field(default_factory=list)
@@ -289,6 +298,9 @@ class Supervisor:
         for task in tasks:
             topic = TOPICS_BY_ID.get(task.topic)
             sections = topic.sections if topic else None
+            if task.topic.startswith("deposit_"):
+                passages.extend(p for p in index.passages
+                                if "Калькулятора точной доходности на демосайте нет" in p.text)
             if task.tool:
                 continue
             hits = index.search(task.text, task.topic, sections) if topic and not task.route.get("followup") else []
@@ -304,17 +316,26 @@ class Supervisor:
         return list(dict.fromkeys(passages))
 
     def _request_tool(self, body, task, result):
+        # Local extraction establishes reference facts and provenance for verification,
+        # while the model chooses a function from the complete native tool catalogue.
         plan = plan_calculation(task.text, task.topic)
-        bindings, usage = self.gateway.request_calculation(
-            body.model_copy(update={"text": task.text}), plan, deadline=self.deadline)
+        invocation, usage = self.gateway.request_calculation(
+            body.model_copy(update={"text": task.text}),
+            calculation_facts(plan),
+            [source_text(ref) for ref in plan.references], deadline=self.deadline)
         result.usages.append(usage)
         result.models.append(self.gateway.model)
-        if bindings is None:
-            raise ParameterError("Вызов инструмента не подтверждён")
-        params = {k: plan.parameters[ref.removeprefix("input.")] for k, ref in bindings.items()}
-        calculation = call_tool(plan.tool, params, plan.sources)
+        if invocation is None:
+            raise ParameterError("Модель не выбрала инструмент расчёта")
+        try:
+            arguments = json.loads(invocation.arguments, parse_float=Decimal)
+        except (TypeError, ValueError) as exc:
+            raise ParameterError("Некорректный JSON аргументов инструмента") from exc
+        params = checked_tool_arguments(invocation.name, arguments, plan)
+        calculation = call_tool(invocation.name, params, {key: plan.sources[key] for key in params})
         if validate_math(plan, calculation).status != "pass":
             raise ParameterError("Ошибка независимого расчёта")
+        result.tool_messages.extend(invocation.continuation(asdict(calculation)))
         return plan, calculation
 
     def _supervise(self, body, route, versions, named):
@@ -334,6 +355,7 @@ class Supervisor:
         calculations = []
         references = list(named.sources) if named else []
         missing = []
+        planning_steps = []
         if not blocked:
             parts = independent_questions(question)
             human = human or len(parts) > 5
@@ -348,13 +370,20 @@ class Supervisor:
                 faq = None if part_route.get("followup") else matching_answer_topic(part)
                 sub = calc_topic or faq or (part_route.get("classification") or {}).get("subcategory") or topic
                 tasks.append(Task(part, sub, bool(calc_topic), part_route))
-                public = allowed(part_route) or part_route["reason"] == "llm_followup_public_knowledge"
-                eligible = public and eligible_public_question(part, sub, first_line=True)
-                if part_route["requires_human_confirmation"] or not (eligible or part_route.get("needs_clarification")):
+                if part_route["requires_human_confirmation"]:
                     human = True
         human = human or review
         if not blocked and self.gateway:
             try:
+                complex_task = (len({task.topic for task in tasks}) > 1
+                                or any(task.tool or _COMPLEX.search(task.text) for task in tasks))
+                if complex_task:
+                    planning_steps, usage = self.gateway.plan_complex(
+                        body, question, [{"text": t.text, "topic": t.topic,
+                                          "tool": "calculator" if t.tool else "rag"} for t in tasks],
+                        deadline=min(self.deadline, monotonic() + 7))
+                    result.usages.append(usage)
+                    result.models.append(self.gateway.model)
                 for task in tasks:
                     if not task.tool:
                         continue
@@ -371,7 +400,8 @@ class Supervisor:
                     result.evidence = [{"source": p.source, "section": p.section} for p in passages]
                     return passages
 
-                generate_reviewed(self, body, question, retrieve, calculations, missing, result, reason)
+                generate_reviewed(self, body, question, retrieve, calculations, missing, result, reason,
+                                  planning_steps=planning_steps)
             except (ValueError, RuntimeError, OSError, ArithmeticError, KeyError) as exc:
                 result.validations = [verdict("math" if isinstance(exc, ParameterError) else "grounding",
                                               "Ошибка подготовки источников или расчёта")]
@@ -380,6 +410,12 @@ class Supervisor:
             result.validations = basic_checks(named.text, named.sources)
             if any(c.status == "fail" for c in result.validations):
                 result.reply = None
+        if result.review_queue:
+            human = True
+            queue = result.review_queue
+            if queue == "HITL":
+                review = True
+            reason = "validator_hitl" if queue == "HITL" else "validator_l2"
         if needs_question and not result.clarification and reason in {"rate_product_missing", "account_balance_unavailable"}:
             human = True
         candidate = result.reply
@@ -400,9 +436,14 @@ class Supervisor:
         intents = list(dict.fromkeys(t.topic for t in tasks)) or [topic]
         strategy = "ensemble" if self.gateway and result.attempts else "local"
         trace = SupervisorTrace(status=status, strategy=strategy, intents=intents, attempts=result.attempts,
+            response_type=result.response_type,
+            validator_route=result.validator_route, classified_type=result.classified_type,
+            validator_reason=result.validator_reason,
             validations=result.validations, claims=result.claims, calculations=[asdict(c) for _, c in calculations],
             models=result.models, revisions=result.revisions,
-            plan=[{"topic": t.topic, "tool": "calculator" if t.tool else "rag"} for t in tasks],
+            plan=[{"topic": t.topic, "tool": "calculator" if t.tool else "rag",
+                   **({"planning_step": planning_steps[i]} if planning_steps else {})}
+                  for i, t in enumerate(tasks)],
             evidence=result.evidence)
         if self.gateway:
             versions = versions.model_copy(update={"model": self.gateway.model, "prompt": "ensemble-v1"})
@@ -413,7 +454,7 @@ class Supervisor:
             safety_flags=[reason] if safety["is_blocked"] else [],
             entities={} if blocked else extract_entities(question, classification.get("operation_intent")),
             summary=TOPICS_BY_ID[topic].title if topic in TOPICS_BY_ID else "Обращение клиента",
-            reply=reply, operator_draft=draft_for_operator(candidate, topic, reason),
+            reply=reply, operator_draft=draft_for_operator(result.operator_draft or candidate, topic, reason),
             needs_clarification=bool(clarification), clarify_question=clarification,
             usage=total_usage(self.planning_usage + result.usages), versions=versions, supervisor=trace,
             routing=RoutingAdvice(first_queue=queue, reason=reason, requires_hitl_review=review,

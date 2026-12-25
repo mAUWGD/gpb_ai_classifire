@@ -1830,15 +1830,3 @@
   color: var(--primary-strong);
   font-weight: 600;
 }
-
-.chat-answer-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: .85rem;
-}
-
-.chat-answer-tools a { text-decoration: underline; }
-.chat-answer-tools button[aria-pressed="true"] { background: var(--primary-soft); }

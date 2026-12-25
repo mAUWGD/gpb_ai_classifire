@@ -67,10 +67,9 @@ def test_short_reply_is_classified_by_model_then_answered_and_verified(monkeypat
         if "answer" in data:
             assert len(data["passages"]) >= 1
             source = next(p for p in data["passages"] if "Для запроса выписки или справки" in p["text"])
-            return completion({"claims": [{"text": data["answer"], "passage_ids": [source["id"]]}],
-                               "checks": {k: [] for k in ("grounding","context","quality","policy","completeness")}})
+            return completion({"route": "L1", "classified_type": "final_answer", "reason": "Подтверждено", "passage_ids": [source["id"]]})
         evidence = next(passage for passage in data["passages"] if "Для запроса выписки или справки" in passage["text"])
-        return completion({"answer": "На сайте выписку скачать нельзя. Откройте «Главная» → «Чат поддержки» и направьте запрос.",
+        return completion({"response_type": "final_answer", "answer": "На сайте выписку скачать нельзя. Откройте «Главная» → «Чат поддержки» и направьте запрос.",
                            "passage_ids": [evidence["id"]]})
 
     result = process_followup(monkeypatch, "По счёту", handler)
@@ -109,23 +108,56 @@ def test_safety_gate_error_fails_closed(monkeypatch):
 
 
 @pytest.mark.parametrize("classification,expected", [
-    ({**CLASSIFICATION, "first_queue": "L2"}, "l2"),
+    ({**CLASSIFICATION, "first_queue": "L2"}, "clarify"),
     ({**CLASSIFICATION, "first_queue": "HITL"}, "escalated"),
     ({**CLASSIFICATION, "operation_intent": "execute"}, "escalated"),
-    ({**CLASSIFICATION, "first_queue": "L1", "operation_intent": "uncertain"}, "l2"),
-    ({**CLASSIFICATION, "subcategory": "made_up_category"}, "l2"),
+    ({**CLASSIFICATION, "first_queue": "L1", "operation_intent": "uncertain"}, "clarify"),
+    ({**CLASSIFICATION, "subcategory": "made_up_category"}, "clarify"),
 ])
 def test_model_route_and_mandatory_review_policy_are_enforced(monkeypatch, classification, expected):
     def handler(request):
         data = json.loads(json.loads(request.content)["messages"][1]["content"])
         if "topics" not in data:
-            assert expected == "l2"
-            return completion({"answer": "Вам нужна выписка за определённый период?", "passage_ids": []})
+            assert expected == "clarify"
+            if "answer" in data:
+                return completion({"route": "L1", "classified_type": "clarification",
+                                   "reason": "Нужен период выписки", "passage_ids": []})
+            return completion({"response_type": "clarification", "answer": "Вам нужна выписка за определённый период?", "passage_ids": []})
         return completion(classification)
 
     result = process_followup(monkeypatch, "По счёту", handler)
     assert result.reply is None
     assert decide(result, None, None, True).branch == expected
+
+
+def test_deposit_amount_reaches_generation_and_validator(monkeypatch):
+    seen = []
+    def handler(request):
+        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        seen.append(data)
+        assert data["financial_parameters"]["current_amounts"] == [{"value": 10000000, "currency": None}]
+        assert "10 000 000" not in data["question"]
+        if "topics" in data:
+            return completion({"subcategory": "deposit_rates", "operation_intent": "other", "first_queue": "L2",
+                               "resolved_question": "Как подобрать вклад?", "risk_reason": None})
+        if "answer" in data:
+            return completion({"route": "L1", "classified_type": "clarification",
+                               "reason": "Сумма известна, нужен срок", "passage_ids": []})
+        return completion({"response_type": "clarification", "answer": "На какой срок вы хотите разместить средства?", "passage_ids": []})
+
+    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    with TestClient(app) as service:
+        result = AgentResponse.model_validate(service.post("/v1/process", json={
+            "request_id": "deposit", "conversation_id": "deposit", "trace_id": "deposit", "idempotency_key": "deposit",
+            "text": "по вкладу, я хочу вложить 10 000 000 с максимальной для меня выгодой", "channel": "web_chat",
+            "history": [{"author": "client", "text": "Какая ставка?"}, {"author": "agent", "text": "По вкладу или кредиту?"}],
+            "is_clarification_reply": True,
+        }).raise_for_status().json())
+    assert len(seen) == 6
+    assert result.routing.first_queue == "L1" and result.needs_clarification
+    assert result.clarify_question == "На какой срок вы хотите разместить средства?"
+    assert decide(result, None, None, True).branch == "clarify"
 
 
 def test_explicit_fraud_in_reply_overrides_model_attempt_at_auto_reply(monkeypatch):

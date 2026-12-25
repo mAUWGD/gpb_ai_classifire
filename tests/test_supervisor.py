@@ -139,26 +139,27 @@ def test_evidence_gate_rejects_conflicting_tariffs(monkeypatch):
     assert EvidenceGate.check([first, second], "transfer_fees", as_of=date(2026, 12, 25)) == "Противоречащие строки тарифа"
 
 
-def test_reasoning_gateway_and_revision_feedback(monkeypatch):
+def test_reasoning_gateway_plans_complex_task(monkeypatch):
     import httpx
     import json
     from agent.deepseek import DeepSeekGateway
     monkeypatch.setenv("DEEPSEEK_REASONING_MODEL", "reasoning-model")
     def handler(request):
         payload = json.loads(request.content)
-        assert payload["model"] == "reasoning-model" and payload["thinking"]["type"] == "enabled"
-        assert "review_feedback" in json.loads(payload["messages"][1]["content"])
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"answer":"Справка","passage_ids":[0]}'},
+        assert payload["model"] == "flash" and payload["thinking"]["type"] == "disabled"
+        assert "planning_tasks" in json.loads(payload["messages"][1]["content"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"steps":["Проверить условия"]}'},
                                                       "finish_reason": "stop"}]})
     gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handler))
     try:
-        answer, _ = gateway.compose("Вопрос", ["Справка"], reasoning=True, feedback="Уточните условие")
-        assert answer.text == "Справка"
+        steps, _ = gateway.plan_complex(request("Вопрос"), "Вопрос",
+                                        [{"text": "Вопрос", "topic": "other", "tool": "rag"}], deadline=None)
+        assert steps == ["Проверить условия"]
     finally:
         gateway.close()
 
 
-def test_supervisor_corrects_rejected_draft_and_rechecks(monkeypatch):
+def test_supervisor_preserves_draft_on_validator_l2(monkeypatch):
     passage = Passage("5.2", "source/knowledge_base.md#L330", "Лимит на один перевод — 600 000 ₽", "")
     # Use actual source text so numeric verification uses the original file.
     from agent.evidence import line_source
@@ -170,16 +171,13 @@ def test_supervisor_corrects_rejected_draft_and_rechecks(monkeypatch):
         model = "fast"
         reasoning_model = "reasoning"
 
-        def generate(self, body, question, passages, prompt, *, reasoning, feedback, **kwargs):
-            calls.append((reasoning, feedback))
-            return ComposedAnswer("Лимит на один перевод — 600 000 ₽.", (0,)), Usage(tokens_in=10)
+        def generate(self, body, question, passages, prompt, *, feedback, **kwargs):
+            calls.append(feedback)
+            return ComposedAnswer("Лимит на один перевод — 600 000 ₽.", (0,), "final_answer"), Usage(tokens_in=10)
 
         def audit(self, question, answer, passages, **kwargs):
-            checks = {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}
-            if len(calls) == 4:
-                checks["quality"] = [{"claim": answer, "reason": "Уточнить вид перевода",
-                                      "recommended_action": "regenerate"}]
-            return {"claims": [{"text": answer, "passage_ids": [0]}], "checks": checks}, Usage(tokens_in=8)
+            return {"route": "L2", "classified_type": "final_answer", "reason": "Нужна ручная проверка",
+                    "passage_ids": [0]}, Usage(tokens_in=8)
 
     supervisor = Supervisor(Gateway(), None, revision_limit=2)
     monkeypatch.setattr(supervisor, "_retrieve", lambda task, expanded: [passage])
@@ -189,9 +187,11 @@ def test_supervisor_corrects_rejected_draft_and_rechecks(monkeypatch):
     result = TaskResult()
     generate_reviewed(supervisor, request(task.text), task.text, lambda expanded: [passage],
                       [], [], result, "standard_first_line_service")
-    assert result.reply and result.attempts == 2 and len(result.revisions) == 1
-    assert calls[0] == (False, None) and calls[4][0] and "Уточнить" in calls[4][1] and len(calls) == 8
-    assert all(v.status != "fail" for v in result.validations)
+    assert result.reply is None and result.attempts == 1
+    assert result.review_queue == "L2" and result.validator_route == "L2"
+    assert result.operator_draft.text == "Лимит на один перевод — 600 000 ₽."
+    assert len(calls) == 4 and len(result.models) == 5
+
 
 
 def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
@@ -207,14 +207,18 @@ def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
         body = json.loads(request.content)
         payload = json.loads(body["messages"][1]["content"])
         calls.append(body["thinking"]["type"])
+        if "planning_tasks" in payload:
+            result = {"steps": ["Проверить условия обслуживания по каждой карте"]}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result, ensure_ascii=False)},
+                                                          "finish_reason": "stop"}]})
+        assert payload["planning_steps"] == ["Проверить условия обслуживания по каждой карте"]
         if "answer" in payload:
             passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
             answer = payload["answer"]
-            result = {"claims": [{"text": answer, "passage_ids": [passage["id"]]}],
-                      "checks": {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}}
+            result = {"route": "L1", "classified_type": "final_answer", "reason": "Подтверждено", "passage_ids": [passage["id"]]}
         else:
             passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
-            result = {"answer": "По карте «Стандарт» обслуживание стоит 99 ₽ в месяц, бесплатно при остатке от 30 000 ₽ или тратах от 10 000 ₽. "
+            result = {"response_type":"final_answer","answer": "По карте «Стандарт» обслуживание стоит 99 ₽ в месяц, бесплатно при остатке от 30 000 ₽ или тратах от 10 000 ₽. "
                                 "По карте «Премиум» — 590 ₽ в месяц, бесплатно при остатке от 1 000 000 ₽.",
                       "passage_ids": [passage["id"]]}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result, ensure_ascii=False)},
@@ -227,26 +231,39 @@ def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
     from app.pipeline.contract import AgentResponse
     answer = AgentResponse.model_validate(response)
     assert answer.supervisor.status == "PASS" and answer.supervisor.strategy == "ensemble"
+    assert answer.supervisor.response_type == "final_answer"
     assert "99 ₽" in answer.reply.text
-    assert len(calls) == 5
+    assert calls == ["disabled"] * 6
+    assert answer.supervisor.plan[0]["planning_step"] == "Проверить условия обслуживания по каждой карте"
     assert decide(answer, None, "mass", False).branch == "auto"
 
 
-def test_partial_summary_requires_evidence_for_facts_and_rejects_waiting():
+def test_whole_answer_validator_routes():
     from agent.evidence import line_source
-    from agent.validators import summary_checks
-
+    from agent.validators import route_review
     ref, source = line_source("| Лимит на один перевод |")
     passage = Passage("5.2", ref, source, "")
-    fact = "Лимит на один перевод — 600 000 ₽."
-    question = "Какой вид перевода вас интересует?"
-    text = fact + " " + question
-    checks = {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}
-    audit = {"claims": [{"text": fact, "passage_ids": [0]}, {"text": question, "passage_ids": []}],
-             "checks": checks}
-    results, _, sources = summary_checks(audit, text, [passage], [], clarification=True)
-    assert all(c.status != "fail" for c in results) and sources == [ref]
-    for unsupported in (text, "Ожидайте специалиста. Что вас интересует?"):
-        audit["claims"] = [{"text": unsupported, "passage_ids": []}]
-        results, _, _ = summary_checks(audit, unsupported, [passage], [], clarification=True)
-        assert any(c.status == "fail" for c in results)
+    for route in ("L1", "L2", "HITL"):
+        audit = {"route": route, "classified_type": "final_answer", "reason": "Решение", "passage_ids": [0]}
+        result = route_review(audit, "Лимит на один перевод — 600 000 ₽.", [passage], [])
+        assert result[0] == route
+        assert result[-1] == [ref]
+    audit = {"route": "L1", "classified_type": "clarification", "reason": "Нужен вид перевода", "passage_ids": []}
+    assert route_review(audit, "Уточните вид перевода.", [], [])[0] == "L1"
+    assert route_review({**audit, "classified_type": "final_answer"}, "Уточните вид перевода.", [], [])[0] == "L2"
+    assert route_review(audit, "Сообщите пароль.", [], [])[0] == "HITL"
+    assert route_review(None, "Текст", [], []) is None
+
+
+def test_deposit_calculator_contradiction_blocks_l1():
+    from agent.evidence import line_source
+    from agent.validators import route_review, demo_calculator_conflict
+    ref, source = line_source("- Какая ставка по вкладу?")
+    passage = Passage("8", ref, source, "")
+    audit = {"route": "L1", "classified_type": "clarification", "reason": "Ответ полезен", "passage_ids": [0]}
+    text = "Актуальные значения и итоговую доходность покажет калькулятор вкладов в приложении."
+    checked = route_review(audit, text, [passage], [], question="Какая ставка по вкладу?")
+    assert checked[0] == "L2" and checked[1] == "L1"
+    assert "калькулятора" in checked[3]
+    assert not demo_calculator_conflict("Калькулятора точной доходности на демосайте нет.", "Вклад")
+    assert not demo_calculator_conflict("В реальном банковском приложении доступен калькулятор вкладов.", "Вклад")

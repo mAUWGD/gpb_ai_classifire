@@ -83,6 +83,67 @@
     },
     "SupervisorTrace": {
       "properties": {
+        "response_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "clarification",
+                "final_answer"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Response Type"
+        },
+        "classified_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "clarification",
+                "final_answer"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Classified Type"
+        },
+        "validator_route": {
+          "anyOf": [
+            {
+              "enum": [
+                "L1",
+                "L2",
+                "HITL"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Validator Route"
+        },
+        "validator_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Validator Reason"
+        },
         "status": {
           "enum": [
             "PASS",

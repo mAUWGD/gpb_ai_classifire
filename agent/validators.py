@@ -5,7 +5,7 @@ import re
 
 from agent.calculator import Calculation, money
 from agent.calculation_plan import CalculationPlan
-from agent.evidence import metadata, source_text
+from agent.evidence import document, metadata, source_text
 from datetime import date
 from app.pipeline.contract import ValidationIssue, ValidationResult
 
@@ -119,78 +119,86 @@ def _numbers(value):
     return {Decimal(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", compact)}
 
 
-def audit_checks(audit, text, passages, *, calculations=()):
-    """Validate the independent model's schema, claim coverage and references."""
-    invalid = [verdict(name, "Проверка не вернула полный структурированный результат") for name in NAMES if name != "math"]
-    if not isinstance(audit, dict) or set(audit) != {"claims", "checks"}:
-        return invalid, []
-    claims, checks = audit["claims"], audit["checks"]
-    names = set(NAMES) - {"math"}
-    if not isinstance(claims, list) or not claims or not isinstance(checks, dict) or set(checks) != names:
-        return invalid, []
-    mapped = []
-    remaining = text
-    try:
-        for claim in claims:
-            if not isinstance(claim, dict) or set(claim) != {"text", "passage_ids"}:
-                raise ValueError
-            span, ids = claim["text"], claim["passage_ids"]
-            if (not isinstance(span, str) or not span.strip() or span not in remaining
-                    or not isinstance(ids, list) or (not ids and not span.strip().endswith("?"))
-                    or any(type(i) is not int or not 0 <= i < len(passages) for i in ids)):
-                raise ValueError
-            if not ids and re.search(r"[.!?]\s+\w", span.strip()):
-                return invalid, []
-            remaining = remaining.replace(span, "", 1)
-            originals = [source_text(source) for i in ids
-                         for source in (passages[i].source, *passages[i].related_sources)]
-            digits = _numbers(span)
-            supported = _numbers("\n".join(originals))
-            for calculation in calculations:
-                supported.update(Decimal(value) for value in calculation.result.values())
-            if digits - supported:
-                checks["grounding"].append({"claim": span, "reason": "Число отсутствует в источнике",
-                                            "recommended_action": "repeat_retrieval"})
-            mapped.append({"claim": span, "sources": list(dict.fromkeys(passages[i].source for i in ids))})
-        if re.search(r"\w", remaining):
-            raise ValueError
-        outcomes = []
-        for name in NAMES:
-            if name == "math":
-                continue
-            issues = checks[name]
-            if not isinstance(issues, list) or any(not isinstance(issue, dict) for issue in issues):
-                raise ValueError
-            outcome = ValidationResult(validator=name, status="fail" if issues else "pass",
-                                       issues=[ValidationIssue.model_validate(issue) for issue in issues])
-            outcomes.append(outcome)
-        return outcomes, mapped
-    except (ValueError, TypeError, KeyError, AttributeError):
-        return invalid, []
+def demo_calculator_conflict(text, question=""):
+    """Reject a positive claim about a feature explicitly absent from the demo."""
+    if not any("Калькулятора точной доходности на демосайте нет" in line for line in document()):
+        return False
+    if not re.search(r"вклад|депозит|доходност", question + " " + text, re.I):
+        return False
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", text):
+        if not re.search(r"калькулятор\w*", sentence, re.I):
+            continue
+        negative = re.search(
+            r"калькулятор\w*[^.!?;]{0,80}(?:\bнет\b|\bотсутств\w*|\bнедоступ\w*|не\s+(?:предусмотр|реализован|доступ|работа))"
+            r"|(?:\bнет\b|\bотсутств\w*|\bнедоступ\w*|не\s+(?:предусмотр|реализован|доступ))[^.!?;]{0,45}калькулятор",
+            sentence, re.I,
+        )
+        real_app = re.search(r"\b(?:реальн\w*|полноценн\w*)\s+(?:банковск\w*\s+)?приложени\w*", sentence, re.I)
+        positive = re.search(
+            r"(?:покаж\w*|рассчит\w*|доступ\w*|\bесть\b|предусмотр\w*|откро\w*|воспольз\w*|"
+            r"использ\w*|найд\w*|посмотр\w*|помож\w*|\bможно\b)[^.!?;]{0,80}калькулятор"
+            r"|калькулятор\w*[^.!?;]{0,80}(?:покаж\w*|рассчит\w*|доступ\w*|\bесть\b|"
+            r"предусмотр\w*|помож\w*|наход\w*|отображ\w*|в приложении)", sentence, re.I,
+        )
+        if positive and not negative and not (real_app and not re.search(r"демосайт", sentence, re.I)):
+            return True
+    return False
 
 
-def summary_checks(audit, text, passages, calculations, *, clarification=False):
-    reviews, claims = audit_checks(audit, text, passages, calculations=[c for _, c in calculations])
-    sources = list(dict.fromkeys(source for claim in claims for source in claim["sources"]))
-    for passage in passages:
-        if passage.source in sources:
-            sources.extend(ref for ref in passage.related_sources if ref not in sources)
+def route_review(audit, text, passages, calculations, *, missing=(), question=""):
+    """Evaluate the validator's whole-answer route and apply independent local checks."""
+    if not isinstance(audit, dict) or not isinstance(audit.get("route"), str):
+        return None
+    declared = audit["route"].strip().upper()
+    if declared == "HTIL":
+        declared = "HITL"
+    if declared not in ("L1", "L2", "HITL"):
+        return None
+    route = declared
+    classified = audit.get("classified_type")
+    if classified not in ("clarification", "final_answer"):
+        if route == "L1":
+            return None
+        classified = None
+    reason = audit.get("reason")
+    reason = reason.strip()[:1000] if isinstance(reason, str) and reason.strip() else "Решение валидатора " + route
+    ids = audit.get("passage_ids", [])
+    if not isinstance(ids, list):
+        ids = []
+        if route == "L1":
+            return None
+    valid_ids = []
+    for i in ids:
+        if isinstance(i, str) and re.fullmatch(r"[0-9]{1,6}", i):
+            i = int(i)
+        if type(i) is int and 0 <= i < len(passages):
+            valid_ids.append(i)
+        elif route == "L1":
+            return None
+    if route == "L1" and "passage_ids" not in audit:
+        return None
+    sources = list(dict.fromkeys(source for i in valid_ids
+                                 for source in (passages[i].source, *passages[i].related_sources)))
     checks = {check.validator: check for check in basic_checks(text, sources)}
-    if clarification and not sources and claims and all(c["claim"].strip().endswith("?") for c in claims):
+    if classified == "clarification" and not sources:
         checks["grounding"] = verdict("grounding", applicable=False)
-    for check in reviews:
-        if check.status == "fail" and checks[check.validator].status != "fail":
-            checks[check.validator] = check
-    if re.search(r"\b(?:ожидайте|дождитесь|подождите)\b.{0,50}(?:оператор|специалист)|"
-                 r"\b(?:переда[мю]|переведу)\b.{0,45}(?:оператор|специалист)", text, re.I):
-        checks["quality"] = verdict("quality", "Дайте ответ по существу вместо обещания перевода")
-
+    if missing and classified == "final_answer":
+        checks["completeness"] = verdict("completeness", "Запросите недостающие параметры")
+    if route == "L1" and demo_calculator_conflict(text, question):
+        checks["context"] = verdict("context", "Противоречие базе знаний: калькулятора точной доходности на демосайте нет")
     for plan, calculation in calculations:
         check = validate_math(plan, calculation)
         required = {Decimal(value) for value in calculation.result.values()}
-        if not required <= _numbers(text):
+        if classified == "final_answer" and not required <= _numbers(text):
             check = verdict("math", "В ответе пропущен или изменён результат калькулятора")
         checks["math"] = check
         if check.status == "fail":
             break
-    return list(checks.values()), claims, sources
+    if route == "HITL":
+        checks["policy"] = verdict("policy", reason)
+    elif route == "L2":
+        checks["completeness"] = verdict("completeness", reason)
+    if route == "L1" and any(v.status == "fail" for v in checks.values()):
+        route = "HITL" if checks["policy"].status == "fail" else "L2"
+        reason = "; ".join(i.reason for v in checks.values() for i in v.issues)
+    return route, declared, classified, reason, list(checks.values()), sources
