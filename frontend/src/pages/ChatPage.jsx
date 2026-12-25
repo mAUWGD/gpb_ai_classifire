@@ -19,7 +19,9 @@ const greeting = {
 function readHistory() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(historyKey) ?? '[]')
-    return Array.isArray(saved) ? saved : []
+    return Array.isArray(saved)
+      ? saved.filter((chat) => chat?.id).map((chat) => ({ ...chat, conversationId: chat.conversationId ?? chat.id }))
+      : []
   } catch {
     return []
   }
@@ -31,46 +33,54 @@ function chatDate(createdAt) {
   })
 }
 
+function updateThread(setThreads, id, patch) {
+  setThreads((previous) => ({ ...previous, [id]: { ...previous[id], ...patch } }))
+}
+
 export function ChatPage({ onNavigate }) {
   const [chats, setChats] = useState(readHistory)
   const [activeId, setActiveId] = useState(() => chats[0]?.id ?? null)
-  const [conversation, setConversation] = useState(null)
+  const [conversations, setConversations] = useState({})
+  const [threads, setThreads] = useState({})
   const [draft, setDraft] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [retry, setRetry] = useState(null)
-  const [error, setError] = useState('')
-  const [readError, setReadError] = useState('')
-  const [revision, setRevision] = useState(0)
   const [search, setSearch] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const listRef = useRef(null)
-  const operationRef = useRef(null)
+  const operationsRef = useRef(new Map())
 
-  const current = conversation?.conversation_id === activeId ? conversation : null
-  const messages = [greeting, ...(current?.messages ?? [])]
+  const activeChat = chats.find(({ id }) => id === activeId)
+  const conversationId = activeChat?.conversationId
+  const current = conversations[activeId]
+  const { busy = false, retry, error, readError, optimistic } = threads[activeId] ?? {}
+  const messages = [greeting, ...(current?.messages ?? []), ...(optimistic ? [optimistic] : [])]
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(historyKey, JSON.stringify(chats))
+      sessionStorage.setItem(historyKey, JSON.stringify(chats.filter((chat) => chat.conversationId)))
     } catch {
       // The current session can continue if browser storage is unavailable or full.
     }
   }, [chats])
 
   useEffect(() => {
-    if (!activeId) return
+    if (!activeId || !conversationId || busy) return
     const controller = new AbortController()
     let timer
 
     async function refresh() {
       try {
-        const next = await getConversation(activeId, controller.signal)
-        if (!controller.signal.aborted) {
-          setConversation(next)
-          setReadError('')
+        const next = await getConversation(conversationId, controller.signal)
+        if (!controller.signal.aborted && !operationsRef.current.has(activeId)) {
+          setConversations((previous) => ({ ...previous, [activeId]: next }))
+          setThreads((previous) => {
+            const thread = previous[activeId] ?? {}
+            return { ...previous, [activeId]: { ...thread, readError: '', ...(thread.accepted ? { optimistic: null } : {}) } }
+          })
         }
       } catch {
-        if (!controller.signal.aborted) setReadError('Не удалось обновить переписку. Повторяем подключение…')
+        if (!controller.signal.aborted && !operationsRef.current.has(activeId)) {
+          updateThread(setThreads, activeId, { readError: 'Не удалось обновить переписку. Повторяем подключение…' })
+        }
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(refresh, 3000)
       }
@@ -81,72 +91,107 @@ export function ChatPage({ onNavigate }) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [activeId, revision])
+  }, [activeId, conversationId, busy])
 
-  useEffect(() => () => operationRef.current?.abort(), [])
+  useEffect(() => {
+    const operations = operationsRef.current
+    return () => {
+      for (const controller of operations.values()) controller.abort()
+      operations.clear()
+    }
+  }, [])
 
   useEffect(() => {
     const list = listRef.current
     if (list) list.scrollTop = list.scrollHeight
   }, [activeId, messages.length, busy])
 
-  async function submit(action) {
-    if (operationRef.current) return
+  async function refreshAccepted(id, serverId, signal) {
+    try {
+      const next = await getConversation(serverId, signal)
+      if (!signal.aborted) {
+        setConversations((previous) => ({ ...previous, [id]: next }))
+        updateThread(setThreads, id, { optimistic: null, readError: '' })
+      }
+    } catch {
+      if (!signal.aborted) updateThread(setThreads, id, { readError: 'Не удалось обновить переписку. Повторяем подключение…' })
+    }
+  }
+
+  async function submit(id, action) {
+    const operations = operationsRef.current
+    if (operations.has(id)) return
     const controller = new AbortController()
-    operationRef.current = controller
-    setBusy(true)
-    setError('')
-    setRetry(null)
+    operations.set(id, controller)
+    let targetId = id
+    updateThread(setThreads, targetId, { busy: true, error: '', retry: null })
     try {
       if (!action.requestId) {
         const accepted = await sendMessage(action, controller.signal)
         if (controller.signal.aborted) return
-        action = { ...action, requestId: accepted.request_id }
-        setActiveId(accepted.conversation_id)
+        // A closed server conversation may be replaced by a new one. Preserve the old history.
+        if (action.conversationId && action.conversationId !== accepted.conversation_id) {
+          targetId = action.key
+          operations.delete(id)
+          operations.set(targetId, controller)
+          updateThread(setThreads, id, { busy: false, optimistic: null })
+          updateThread(setThreads, targetId, {
+            busy: true, optimistic: { id: action.key, author: 'client', text: action.text },
+          })
+          setActiveId((selected) => selected === id ? targetId : selected)
+        }
+        action = { ...action, requestId: accepted.request_id, conversationId: accepted.conversation_id }
         setChats((previous) => {
-          const existing = previous.find(({ id }) => id === accepted.conversation_id)
-          const chat = existing ?? {
-            id: accepted.conversation_id,
+          const existing = previous.find(({ id }) => id === targetId)
+          const chat = { ...(existing ?? {
+            id: targetId,
             title: action.text.slice(0, 60),
             createdAt: new Date().toISOString(),
-          }
+          }), conversationId: accepted.conversation_id }
           return [chat, ...previous.filter(({ id }) => id !== chat.id)]
         })
-        setDraft('')
-        setRevision((value) => value + 1)
+        updateThread(setThreads, targetId, { accepted: true })
+        await refreshAccepted(targetId, action.conversationId, controller.signal)
       }
       const result = await waitForReply(action.requestId, controller.signal)
       if (controller.signal.aborted) return
       if (!result) {
-        setError('Обращение принято. Ответ ещё готовится.')
-        setRetry(action)
+        updateThread(setThreads, targetId, { error: 'Обращение принято. Ответ ещё готовится.', retry: action })
       } else if (result.status === 'failed') {
-        setError('Не удалось обработать обращение. Напишите снова.')
+        updateThread(setThreads, targetId, { error: 'Не удалось обработать обращение. Напишите снова.' })
       }
-      setRevision((value) => value + 1)
+      await refreshAccepted(targetId, action.conversationId, controller.signal)
     } catch (failure) {
       if (controller.signal.aborted) return
-      if (!failure.status || failure.status >= 500) setRetry(action)
-      setError(failure.status ? failure.message : 'Не удалось получить ответ от поддержки. Проверьте подключение.')
+      const retryable = !failure.status || failure.status >= 500
+      updateThread(setThreads, targetId, {
+        retry: retryable ? action : null,
+        error: failure.status ? failure.message : 'Не удалось получить ответ от поддержки. Проверьте подключение.',
+        ...(!retryable && !action.requestId ? { optimistic: null } : {}),
+      })
     } finally {
-      if (operationRef.current === controller) operationRef.current = null
-      if (!controller.signal.aborted) setBusy(false)
+      if (operations.get(targetId) === controller) operations.delete(targetId)
+      if (!controller.signal.aborted) updateThread(setThreads, targetId, { busy: false })
     }
   }
 
   function send(text) {
     const value = text.trim()
-    if (!value || busy || retry) return
-    submit({ text: value, conversationId: activeId, key: crypto.randomUUID() })
+    if (!value || busy || retry || operationsRef.current.has(activeId)) return
+    const key = crypto.randomUUID()
+    const id = activeId ?? crypto.randomUUID()
+    if (!activeId) {
+      setChats((previous) => [{ id, conversationId: null, title: value.slice(0, 60), createdAt: new Date().toISOString() }, ...previous])
+      setActiveId(id)
+    }
+    updateThread(setThreads, id, { accepted: false, optimistic: { id: key, author: 'client', text: value } })
+    setDraft('')
+    submit(id, { text: value, conversationId, key })
   }
 
   function openChat(id) {
-    if (operationRef.current) return
     setActiveId(id)
     setDraft('')
-    setError('')
-    setReadError('')
-    setRetry(null)
     setHistoryOpen(false)
   }
 
@@ -167,14 +212,14 @@ export function ChatPage({ onNavigate }) {
           </label>
           <div className="chat-history__list">
             {visibleHistory.map((item) => (
-              <button key={item.id} className={`chat-history__item${activeId === item.id ? ' chat-history__item--active' : ''}`} onClick={() => openChat(item.id)} disabled={busy}>
+              <button key={item.id} className={`chat-history__item${activeId === item.id ? ' chat-history__item--active' : ''}`} onClick={() => openChat(item.id)}>
                 <span className="chat-history__icon"><MessageCircle size={17} /></span>
                 <span><b>{item.title}</b><small>{chatDate(item.createdAt)}</small></span>
               </button>
             ))}
             {!visibleHistory.length && <p className="muted-small chat-history__empty">{search ? 'Ничего не найдено' : 'Здесь появятся ваши обращения'}</p>}
           </div>
-          <button className="btn btn--ghost chat-history__new" onClick={() => openChat(null)} disabled={busy}><Plus size={17} /> Новый чат</button>
+          <button className="btn btn--ghost chat-history__new" onClick={() => openChat(null)}><Plus size={17} /> Новый чат</button>
         </aside>
 
         <section className="chat-workspace">
@@ -184,12 +229,12 @@ export function ChatPage({ onNavigate }) {
             <div className="chat-workspace__title"><div className="chat__name">Поддержка Газпромбанка</div><div className="chat__status">Демо-чат</div></div>
             <div className="chat-header-actions">
               <button className="icon-btn icon-btn--small" onClick={() => setHistoryOpen(true)} aria-label="История обращений"><History size={17} /></button>
-              <button className="icon-btn icon-btn--small" onClick={() => openChat(null)} disabled={busy} aria-label="Новый чат"><Plus size={18} /></button>
+              <button className="icon-btn icon-btn--small" onClick={() => openChat(null)} aria-label="Новый чат"><Plus size={18} /></button>
             </div>
           </div>
           <div className="chat__messages" ref={listRef} role="log" aria-label="Переписка">
             {messages.map((message) => {
-              const ticket = current?.tickets.find(({ ticket_id }) => ticket_id === message.ticket_id)
+              const ticket = current?.tickets?.find(({ ticket_id }) => ticket_id === message.ticket_id)
               return (
                 <div key={message.id} className={`chat-msg chat-msg--${message.author === 'client' ? 'user' : 'support'}`}>
                   {message.author === 'operator' && <strong className="chat-msg__detail">Оператор</strong>}
@@ -202,7 +247,7 @@ export function ChatPage({ onNavigate }) {
           </div>
           {(error || readError) && <div className="chat__notice" role="status">
             <span>{error || readError}</span>
-            {retry && <button type="button" className="chat-quick-btn" onClick={() => submit(retry)}>
+            {retry && <button type="button" className="chat-quick-btn" onClick={() => submit(activeId, retry)}>
               {retry.requestId ? 'Проверить статус' : 'Повторить отправку'}
             </button>}
           </div>}

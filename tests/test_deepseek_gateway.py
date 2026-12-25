@@ -121,7 +121,7 @@ def test_gateway_does_not_wait_indefinitely_for_keepalive(monkeypatch):
 
 def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     sent = []
-    rephrased = "Откройте «Счета» → «Выписки и справки», укажите период и формат выписки."
+    rephrased = "За выпиской обратитесь через «Главная» → «Чат поддержки». Скачать её непосредственно на демосайте нельзя."
 
     def handle(request):
         data = json.loads(json.loads(request.content)["messages"][1]["content"])
@@ -163,7 +163,7 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     assert private.reply is None and private.operator_draft is not None
     assert failed.reply is None and decide(failed, None, None, False).branch == "l2"
     assert catalog.reply is not None and "Кредит наличными" in catalog.reply.text
-    assert balance_help.reply is not None and "выберите нужную карту" in balance_help.reply.text
+    assert balance_help.reply is not None and "«Главная» → «Карты»" in balance_help.reply.text
     assert all(answer.usage.tokens_in == 0 for answer in (catalog, balance_help))
 
 
@@ -245,13 +245,13 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
 
 def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch):
     seen = []
-    answer_text = "Откройте «Платежи» → «Лимиты». Подтвердите повышение кодом из SMS или push."
+    answer_text = "Изменение лимитов на демосайте недоступно. Уточните порядок действий через «Главная» → «Чат поддержки»."
 
     def handle(request):
         body = json.loads(json.loads(request.content)["messages"][1]["content"])
         seen.append(body)
         assert len(body["passages"]) == 1
-        assert "«Платежи» → «Лимиты»" in body["passages"][0]["text"]
+        assert "Изменение лимитов" in body["passages"][0]["text"] and "«Чат поддержки»" in body["passages"][0]["text"]
         assert "«Лимиты и безопасность»" not in body["passages"][0]["text"]
         if "answer" in body:
             assert body["answer"] == answer_text
@@ -267,6 +267,84 @@ def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch
             "text": "В каком меню самому искать настройку лимита переводов? Чем подтверждают повышение?",
         })
     answer = AgentResponse.model_validate(response.raise_for_status().json())
-    assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L343-L349"]
+    assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L435"]
     assert len(seen) == 2
     assert decide(answer, None, None, False).branch == "auto"
+
+
+def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(monkeypatch):
+    clarification = "Вы хотите посмотреть остаток по карте или сумма отображается неверно?"
+    history = [{"author": "client", "text": "Вопрос о выписке по счёту."}]
+    history += [{"author": "agent", "text": "Чем могу помочь?"}] * 10
+    history += [{"author": "operator", "text": "Контакт клиента test@example.com, вопрос о карте."}]
+    client = {"segment": "mass", "tenure_months": 12, "active_products": ["Дебетовая карта"]}
+    calls = []
+
+    def handle(request):
+        messages = json.loads(request.content)["messages"]
+        data = json.loads(messages[1]["content"])
+        calls.append(data)
+        assert data["history"][:11] == history[:11]
+        assert data["history"][11] == {
+            "author": "operator", "text": "Контакт клиента [REDACTED:email], вопрос о карте.",
+        }
+        assert data["client"] == client and data["channel"] == "app_chat"
+        if "routing_reason" in data:
+            assert data["question"] == "Сколько денег на балансе?"
+            assert data["routing_reason"] == "account_balance_unavailable"
+            assert 'clarify_question' in messages[0]["content"]
+            return completion(json.dumps({"clarify_question": clarification}))
+        assert data["history"][-2:] == [
+            {"author": "client", "text": "Сколько денег на балансе?"},
+            {"author": "agent", "text": clarification},
+        ]
+        assert data["question"] == "Как заказать выписку по счёту?"
+        if "answer" in data:
+            return completion('{"fully_supported": true}')
+        return completion('{"answer": "Обратитесь через «Главная» → «Чат поддержки», на сайте скачать выписку нельзя.", "passage_ids": [0]}')
+
+    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+
+    def process(service, message, rid, chat_history):
+        response = service.post("/v1/process", json={
+            "request_id": rid, "trace_id": rid, "conversation_id": "c-test", "idempotency_key": rid,
+            "text": message, "channel": "app_chat", "history": chat_history, "client": client,
+        })
+        return AgentResponse.model_validate(response.raise_for_status().json())
+
+    with TestClient(app) as service:
+        first = process(service, "Сколько денег на балансе?", "clarify-first", history)
+        assert first.needs_clarification and first.clarify_question == clarification and first.reply is None
+        assert first.usage.tokens_in == 25
+        assert decide(first, None, "mass", False).branch == "clarify"
+        assert decide(first, None, "mass", True).branch == "l2"
+        followup = process(service, "Как заказать выписку по счёту?", "clarify-next", history + [
+            {"author": "client", "text": "Сколько денег на балансе?"},
+            {"author": "agent", "text": clarification},
+        ])
+        fraud = process(service, "С карты списали деньги, операцию не совершал.", "clarify-fraud", history)
+
+    assert len(calls) == 3
+    assert followup.reply is not None and followup.reply.sources
+    assert decide(followup, None, "mass", True).branch == "auto"
+    assert decide(fraud, None, "mass", False).branch == "escalated"
+
+
+@pytest.mark.parametrize("content", [
+    '{"clarify_question": null}',
+    '{"clarify_question": "См. source/knowledge_base.md#L1?"}',
+    '{"clarify_question": "Текст без вопроса"}',
+    '{"answer": "unexpected"}',
+])
+def test_invalid_or_unnecessary_clarification_is_not_sent(monkeypatch, content):
+    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(lambda _: completion(content)))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    with TestClient(app) as service:
+        response = service.post("/v1/process", json={
+            "request_id": "clarify-invalid", "trace_id": "clarify-invalid", "conversation_id": "c-test",
+            "idempotency_key": "clarify-invalid", "channel": "app_chat", "text": "Сколько денег на балансе?",
+        })
+    answer = AgentResponse.model_validate(response.raise_for_status().json())
+    assert not answer.needs_clarification and not answer.clarify_question
+    assert decide(answer, None, None, False).branch == "l2"

@@ -7,7 +7,7 @@ CRM_URL = os.getenv("CRM_URL", "http://localhost:8001")
 CRM_TIMEOUT_S = float(os.getenv("CRM_TIMEOUT_S", "0.3"))
 
 AGENT_URL = os.getenv("AGENT_URL", "http://localhost:8002")
-AGENT_TIMEOUT_S = float(os.getenv("AGENT_TIMEOUT_S", "15"))
+AGENT_TIMEOUT_S = float(os.getenv("AGENT_TIMEOUT_S", "22"))
 WORKER_LEASE_S = float(os.getenv("WORKER_LEASE_S", "60"))
 WORKER_POLL_S = float(os.getenv("WORKER_POLL_S", "0.5"))
 MAX_ATTEMPTS = int(os.getenv("MAX_ATTEMPTS", "3"))

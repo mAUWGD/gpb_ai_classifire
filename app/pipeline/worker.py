@@ -30,7 +30,6 @@ log = logging.getLogger("worker")
 DEFAULT_CLARIFY = "Уточните, пожалуйста, что именно вас интересует?"
 HANDOVER_TEXT = "Передали специалисту. Ответим в этом обращении."
 SLA_MINUTES = {"critical": 15, "high": 60, "normal": 240, "low": 1440}
-HISTORY_LIMIT = 10
 
 # Один запрос на обращение в работе. Аренда (lease) возвращает зависший запрос в очередь.
 # Advisory-lock по обращению сериализует захват, иначе два воркера могут взять два сообщения одного треда.
@@ -79,10 +78,9 @@ def _load(db: Session, request_id: str) -> dict[str, Any]:
     rows = db.scalars(
         select(Message)
         .where(Message.conversation_id == req.conversation_id, Message.created_at <= msg.created_at)
-        .order_by(Message.created_at.desc())
-        .limit(HISTORY_LIMIT + 1)
+        .order_by(Message.created_at, Message.id)
     ).all()
-    history = [{"author": m.author, "text": m.text} for m in reversed(rows) if m.id != msg.id]
+    history = [{"author": m.author, "text": m.text} for m in rows if m.id != msg.id]
     prev_decision = db.scalar(
         select(Request.decision)
         .where(
@@ -102,7 +100,7 @@ def _load(db: Session, request_id: str) -> dict[str, Any]:
         "text": msg.text,
         "attachments_meta": msg.attachments_meta or [],
         "history": history,
-        "repeat_clarify": prev_decision == "clarify",
+        "repeat_clarify": prev_decision == "clarify" and bool(history) and history[-1]["author"] == "agent",
     }
 
 
@@ -125,6 +123,7 @@ def _agent_payload(data: dict[str, Any], crm_ctx) -> dict[str, Any]:
         "attachments_meta": data.get("attachments_meta", []),
         "client": client,
         "history": data["history"],
+        "is_clarification_reply": data.get("repeat_clarify", False),
     }
 
 

@@ -98,4 +98,5 @@ class AgentRequest(BaseModel):
     channel: Literal["app_chat", "web_chat", "email", "web_form", "messenger"]
     attachments_meta: list[AttachmentInfo] = Field(default_factory=list)
     client: AgentClientInfo | None = None  # None: CRM недоступна или клиента нет, работать без профиля
-    history: list[HistoryItem] = Field(default_factory=list, max_length=10)
+    history: list[HistoryItem] = Field(default_factory=list)
+    is_clarification_reply: bool = False

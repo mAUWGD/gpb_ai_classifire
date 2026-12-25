@@ -6,7 +6,7 @@ import re
 from agent.deepseek import DeepSeekGateway
 from agent.public_guides import guide_for, has_only_guide_context
 from agent.retrieval import Hit, Passage, needs_nonpublic_information, outside_public_faq
-from app.pipeline.contract import Reply, Usage
+from app.pipeline.contract import AgentRequest, Reply, Usage
 from routing.routing_policy import is_information_question
 
 
@@ -54,10 +54,12 @@ def faq_evidence(question: str, hits: list[Hit], subcategory: str) -> list[Hit]:
             and (hit.matches_answer_intent or hit.similarity >= MIN_ANSWER_SIMILARITY)]
 
 
-def answer_faq(question: str, evidence: list[Hit], gateway: DeepSeekGateway | None = None) -> tuple[Reply | None, Usage]:
+def answer_faq(
+    question: str, evidence: list[Hit], gateway: DeepSeekGateway | None = None, *, context: AgentRequest | None = None,
+) -> tuple[Reply | None, Usage]:
     guide = evidence[0].passage.guide if evidence else None
     if gateway is not None and not (guide in _STRUCTURED_GUIDES and len(evidence) == 1):
-        return answer_from_public_knowledge(question, [hit.passage for hit in evidence], gateway)
+        return answer_from_public_knowledge(question, [hit.passage for hit in evidence], gateway, context=context)
     draft = generate_answer(question, evidence)
     if draft is None:
         return None, Usage()
@@ -82,13 +84,15 @@ def eligible_public_question(question: str, topic: str | None) -> bool:
 
 
 def answer_from_public_knowledge(
-    question: str, passages: list[Passage], gateway: DeepSeekGateway,
+    question: str, passages: list[Passage], gateway: DeepSeekGateway, *, context: AgentRequest | None = None,
 ) -> tuple[Reply | None, Usage]:
-    draft, usage = gateway.compose(question, [passage.text for passage in passages])
+    draft, usage = gateway.compose(question, [passage.text for passage in passages], context=context)
     if draft is None:
         return None, usage
     selected = [passages[index] for index in draft.passage_ids]
-    verified, verification_usage = gateway.verify(question, draft.text, [passage.text for passage in selected])
+    verified, verification_usage = gateway.verify(
+        question, draft.text, [passage.text for passage in selected], context=context,
+    )
     usage = Usage(
         tokens_in=usage.tokens_in + verification_usage.tokens_in,
         tokens_out=usage.tokens_out + verification_usage.tokens_out,

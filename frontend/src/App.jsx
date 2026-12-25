@@ -6,6 +6,7 @@ import { ProductDetailPage } from './pages/ProductDetailPage.jsx'
 import { ProfilePage } from './pages/ProfilePage.jsx'
 import { ChatPage } from './pages/ChatPage.jsx'
 import { TransfersPage } from './pages/TransfersPage.jsx'
+import { getProduct } from './data/products.js'
 import './App.css'
 
 const validPages = ['home', 'products', 'profile', 'history', 'chat', 'transfers']
@@ -29,6 +30,10 @@ export default function App() {
   }, [page, section])
 
   const backToCategories = () => setSection(null)
+  const backFromProduct = () => {
+    const product = getProduct(section.slice('product/'.length))
+    setSection(product ? `category/${product.categoryId}` : null)
+  }
 
   return (
     <Layout page={page} onNavigate={navigate}>
@@ -46,7 +51,7 @@ export default function App() {
       {page === 'products' && section?.startsWith('product/') && (
         <ProductDetailPage
           productId={section.slice('product/'.length)}
-          onBack={backToCategories}
+          onBack={backFromProduct}
         />
       )}
       {(page === 'profile' || page === 'history') && <ProfilePage onNavigate={navigate} historyView={page === 'history'} />}

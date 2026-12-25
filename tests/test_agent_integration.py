@@ -137,10 +137,11 @@ def test_read_only_credit_catalog_uses_all_product_names(agent, text):
     "Как узнать баланс по карте?",
     "Где в приложении посмотреть остаток на счёте?",
     "В каком разделе приложения посмотреть остаток на счёте?",
+    "Где на сайте посмотреть баланс карты?",
 ])
 def test_balance_navigation_is_a_public_answer(agent, text):
     answer = agent.process(payload(text))
-    assert answer.reply is not None and "выберите нужную карту или счёт" in answer.reply.text
+    assert answer.reply is not None and "«Главная» → «Карты»" in answer.reply.text
     assert decide(answer, None, None, False).branch == "auto"
 
 
@@ -148,12 +149,12 @@ def test_balance_navigation_is_a_public_answer(agent, text):
     "Сколько денег на балансе?",
     "Какой у меня баланс карты?",
 ])
-def test_missing_balance_gets_self_service_guidance_without_an_amount(agent, text):
+def test_missing_balance_without_llm_goes_to_specialist(agent, text):
     answer = agent.process(payload(text))
     assert answer.reply is None
     assert answer.routing.reason == "account_balance_unavailable"
-    assert decide(answer, None, None, False).branch == "clarify"
-    assert "нет доступа к текущему остатку" in answer.clarify_question
+    assert decide(answer, None, None, False).branch == "l2"
+    assert answer.clarify_question is None
 
 
 @pytest.mark.parametrize(("text", "blocked_reason"), [
@@ -196,7 +197,7 @@ def test_one_supported_question_cannot_close_a_request_with_two_questions(agent)
     ("Не приходит СМС с кодом входа в интернет-банк. Что делать?",
      "sms_login_code", [578]),
     ("При входе в мобильный банк вижу «повторите позже» уже второй день. Куда обратиться?",
-     "login_error_outage", [425, 429, 462, 465]),
+     "login_error_outage", [425, 429]),
 ])
 def test_public_troubleshooting_can_be_answered_automatically(agent, text, topic, lines):
     answer = agent.process(payload(text))
@@ -227,9 +228,9 @@ def test_login_guide_does_not_close_a_request_with_an_unrelated_action(agent):
     ("Какие лимиты перевода через СБП действуют в сутки и в месяц? Хочу заранее спланировать крупные переводы.",
      "transfer_security_limits", ["L562", "L345-L349"]),
     ("Не получается перевести 75000 ₽. Как мне увеличить лимит на переводы?",
-     "transfer_security_limits", ["L343-L349"]),
+     "transfer_security_limits", ["L435"]),
     ("Сколько обычно занимает доставка карты после перевыпуска? Заказал карту неделю назад, но статус в приложении не обновляется.",
-     "card_reissue", ["L557", "L102"]),
+     "card_reissue", ["L557", "L453"]),
     ("Можно ли заказать доставку пластиковой карты курьером домой?",
      "card_delivery", ["L32"]),
     ("Деньги на банковском депозите застрахованы государством?",
@@ -354,7 +355,7 @@ def test_source_verification_rejects_an_unsupported_draft(monkeypatch, wrong_sou
     ("Как я могу вернуть свои деньги?", "L2", "l2"),
     ("Верните мои деньги.", "HITL", "escalated"),
     ("С карты списали деньги, операцию не совершал.", "HITL", "escalated"),
-    ("Добрый день! Ничего не получается. Помогите, пожалуйста.", "L2", "clarify"),
+    ("Добрый день! Ничего не получается. Помогите, пожалуйста.", "L2", "l2"),
 ])
 def test_backend_policy_uses_routing_result(agent, text, queue, branch):
     answer = agent.process(payload(text))
