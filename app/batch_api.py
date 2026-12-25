@@ -1,3 +1,4 @@
+import hmac
 import json
 
 from fastapi import APIRouter, Depends, File, Header, UploadFile
@@ -14,7 +15,7 @@ router = APIRouter(prefix="/v1/batch")
 
 def require_batch_token(x_batch_token: str | None = Header(default=None)) -> None:
     # Пакетный эндпоинт внутренний (жюри и команда), не клиентский. Полноценная авторизация оператора — вне MVP.
-    if x_batch_token != BATCH_TOKEN:
+    if not BATCH_TOKEN or not x_batch_token or not hmac.compare_digest(x_batch_token.encode(), BATCH_TOKEN.encode()):
         raise ApiError(401, "unauthorized", "Нужен заголовок X-Batch-Token")
 
 

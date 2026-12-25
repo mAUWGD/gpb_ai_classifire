@@ -13,4 +13,5 @@ for name, model in (("agent_request", AgentRequest), ("agent_response", AgentRes
     path = os.path.join(ROOT, "docs", f"{name}.schema.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(model.model_json_schema(), fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
     print("written", path)

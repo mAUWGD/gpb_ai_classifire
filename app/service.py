@@ -26,9 +26,18 @@ def accept_request(
             duplicate = _find_duplicate(db, client_id, body.channel, body.channel_message_id, idem_key)
             if duplicate is not None:
                 original = db.get(Message, duplicate.message_id)
-                if original is not None and original.text != body.text:
+                conv = db.get(Conversation, duplicate.conversation_id) if body.external_thread_id else None
+                if (
+                    original is None
+                    or original.text != body.text
+                    or duplicate.channel != body.channel
+                    or duplicate.channel_message_id != body.channel_message_id
+                    or (original.attachments_meta or []) != [item.model_dump() for item in body.attachments_meta]
+                    or (conversation_id and duplicate.conversation_id != conversation_id)
+                    or (body.external_thread_id and (conv is None or conv.external_thread_id != body.external_thread_id))
+                ):
                     raise ApiError(
-                        409, "conflict", "Ключ идемпотентности уже использован с другим текстом",
+                        409, "conflict", "Ключ идемпотентности уже использован для другого сообщения",
                         {"reason": "idempotency_mismatch"},
                     )
                 return duplicate
@@ -122,9 +131,12 @@ def _resolve_conversation(
 
     # 1. Явный conversation_id: только свой тред, и только в окне
     if conversation_id:
-        conv = db.get(Conversation, conversation_id)
+        conv = db.get(Conversation, conversation_id, with_for_update=True)
         if conv is None or conv.client_id != client_id:
             raise ApiError(404, "not_found", "Обращение не найдено")
+        if conv.channel != body.channel:
+            raise ApiError(409, "conflict", "Канал сообщения отличается от канала диалога",
+                           {"reason": "channel_mismatch"})
         if now - conv.last_message_at > timedelta(hours=CONVERSATION_WINDOW_HOURS):
             raise ApiError(409, "conflict", "Обращение закрыто", {"reason": "conversation_closed"})
         return conv
@@ -136,7 +148,7 @@ def _resolve_conversation(
                 Conversation.client_id == client_id,
                 Conversation.channel == body.channel,
                 Conversation.external_thread_id == body.external_thread_id,
-            )
+            ).with_for_update()
         )
         if conv is not None:
             return conv

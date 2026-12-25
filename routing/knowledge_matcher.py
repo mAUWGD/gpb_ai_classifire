@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import os
+import re
 from pathlib import Path
 
 import joblib
@@ -110,10 +111,31 @@ def match_topics(texts: list[str]) -> list[tuple[str, float, float] | None]:
     similarity /= similarity.sum(axis=1, keepdims=True)
     probabilities = load_semantic_classifier().predict_proba(embedding)
     ranking = 0.75 * similarity + 0.25 * probabilities
+    # Disambiguate only neighbouring candidates with explicit evidence for
+    # the requested action. Keep the semantic floor and risk checks intact.
     results = []
     for row, (second, best) in enumerate(np.argsort(ranking, axis=1)[:, -2:]):
+        winner = index["topics"][best]
+        margin = ranking[row, best] - ranking[row, second]
+        for alternatives, target, pattern in _AMBIGUITIES:
+            if winner in alternatives and pattern.search(texts[row]):
+                candidate = index["topics"].index(target)
+                if by_topic[row, candidate] >= 0.38:
+                    # The target has no model lead. Don't manufacture confidence.
+                    best, margin = candidate, 0.0
+                break
         topic = index["topics"][best]
         score = by_topic[row, best]
-        margin = ranking[row, best] - ranking[row, second]
         results.append(None if score < 0.38 or topic == "other" else (topic, float(score), float(margin)))
     return results
+
+
+_AMBIGUITIES = (
+    ({"deposit_early_termination"}, "deposit_topup_withdrawal",
+     re.compile(r"(?:снять|снимать|забрать|вывести) часть (?:сумм|денег|вклад|средств)|частичн\w+ сняти")),
+    ({"deposit_topup_withdrawal", "deposit_interest_payout", "deposit_income_calculator"},
+     "deposit_rates", re.compile(r"\bставк[аиуе]\s+(?:сейчас\s+)?по\s+(?:вклад|депозит)")),
+    ({"missing_card_in_app"}, "card_blocking",
+     re.compile(r"карт\w*.{0,30}перестал\w* (?:проходить|работать)|отказ банка")),
+    ({"card_blocking"}, "card_unblocking", re.compile(r"\bразблокир|снять блокировк|\b(?:unblock|unlock)\b")),
+)

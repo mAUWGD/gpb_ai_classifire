@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .auth import Operator, hash_token
-from .config import CRM_ADMIN_ENABLED, CRM_ADMIN_TOKEN, CRM_ADMIN_URL
+from .config import CRM_ADMIN_ENABLED, CRM_ADMIN_TOKEN, CRM_ADMIN_URL, DEMO_MODE
 from .errors import ApiError
 from .models import AdminAudit, User, new_id
 
@@ -126,7 +126,7 @@ def list_audit(db: Session, limit: int) -> list[dict]:
 # ---------- клиенты: через админ-интерфейс заглушки CRM (только демо) ----------
 
 def _crm(method: str, path: str, json_body: dict | None = None) -> Any:
-    if not CRM_ADMIN_ENABLED:
+    if not DEMO_MODE or not CRM_ADMIN_ENABLED:
         raise ApiError(404, "not_found", "Администрирование клиентов отключено")
     try:
         resp = httpx.request(method, f"{CRM_ADMIN_URL}/crm/v1/admin{path}", json=json_body,

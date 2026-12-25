@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Icon } from './Icon.jsx'
 
 const navItems = [
@@ -17,8 +18,21 @@ function Brand() {
   )
 }
 
-export function Layout({ page, onNavigate, children }) {
+export function Layout({ page, onNavigate, onSignOut, children }) {
   const navigate = onNavigate
+  const [signingOut, setSigningOut] = useState(false)
+  const [logoutError, setLogoutError] = useState('')
+  async function handleSignOut() {
+    setSigningOut(true)
+    setLogoutError('')
+    try {
+      await onSignOut()
+    } catch (failure) {
+      setLogoutError(failure.message)
+      setSigningOut(false)
+    }
+  }
+
   const isChat = page === 'chat'
 
   return (
@@ -46,7 +60,13 @@ export function Layout({ page, onNavigate, children }) {
         {!isChat && (
           <header className="topbar">
             <img className="topbar__logo" src="/Gazprombank.svg.png" alt="Газпромбанк" />
-            <span className="topbar__demo">Демо</span>
+            <div className="topbar__account">
+              {logoutError && <span role="alert">{logoutError}</span>}
+              <span className="topbar__demo">Демо</span>
+              <button className="account-logout" onClick={handleSignOut} disabled={signingOut}>
+                Выйти
+              </button>
+            </div>
           </header>
         )}
         <main className="content">{children}</main>

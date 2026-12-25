@@ -4,24 +4,50 @@
 
 ## Запуск
 
-Перед запуском поместите предоставленный вам файл базы знаний в `source/knowledge_base.md`. Две обученные модели для рабочих запросов входят в репозиторий. В корне клона выполните команду. Docker Compose поднимет веб-интерфейс, API, воркер, маршрутизатор, агента, PostgreSQL и CRM-заглушку.
+[Пошаговая инструкция для Windows и VS Code](docs/START_WINDOWS_VSCODE.md) включает настройку Docker Desktop, запуск, проверку HTTPS и диагностику.
+
+Перед запуском поместите предоставленный вам файл базы знаний в `source/knowledge_base.md`. Две обученные модели для рабочих запросов входят в репозиторий. В корне клона создайте локальный пароль и TLS-сертификат. Скрипту нужны Python и OpenSSL. Docker Compose поднимет веб-интерфейс, API, воркер, маршрутизатор, агента, PostgreSQL и CRM-заглушку.
 
 ```sh
+python scripts/setup_local_auth.py
 docker compose up -d --build --wait
 ```
 
-Откройте [веб-интерфейс](http://127.0.0.1:5173) и перейдите в чат поддержки. Введите «Как заказать выписку по счёту?», чтобы увидеть автоответ. В новом чате отправьте «С карты списали деньги, операцию не совершал», чтобы проверить передачу оператору и номер тикета. Чат использует демопрофиль `CLI-237683`.
+Откройте [веб-интерфейс](https://localhost:5173) и перейдите в чат поддержки. Введите «Как заказать выписку по счёту?», чтобы увидеть автоответ. В новом чате отправьте «С карты списали деньги, операцию не совершал», чтобы проверить передачу оператору и номер тикета. Войдите как `CLI-237683`. Сгенерированный пароль находится в `.local-auth/password`. Чтобы задать свой пароль при первой настройке, запустите скрипт с `--prompt`. Сертификат для `localhost` и `127.0.0.1` самоподписанный. Для проверки HTTPS укажите `.local-auth/tls/localhost.crt` в качестве доверенного сертификата клиента. Для постоянного развёртывания используйте доверенный сертификат своего домена и систему учётных записей окружения.
 
-Для проверки напрямую откройте [Swagger UI](http://127.0.0.1:8000/docs). Для клиентских эндпоинтов демо используйте заголовок `X-Client-Id: CLI-237683`. Проверьте автоматический ответ запросом из PowerShell.
+API использует cookie-сессию. Например, можно войти и отправить запрос через Python и `httpx` из зависимостей проекта.
 
-```powershell
-$headers = @{ 'X-Client-Id' = 'CLI-237683'; 'Idempotency-Key' = [guid]::NewGuid().ToString() }
-$body = @{ channel = 'web_chat'; text = 'Как заказать выписку по счёту?' } | ConvertTo-Json
-$request = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/v1/requests -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
-Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/requests/$($request.request_id)" -Headers $headers
+```python
+import ssl
+from pathlib import Path
+
+import httpx
+
+with httpx.Client(base_url="https://localhost:5173",
+                  verify=ssl.create_default_context(cafile=".local-auth/tls/localhost.crt")) as api:
+    password = Path(".local-auth/password").read_text().strip()
+    api.post("/v1/auth/login", json={"client_id": "CLI-237683", "password": password}).raise_for_status()
+    response = api.post("/v1/requests", json={"channel": "web_chat", "text": "Как заказать выписку по счёту?"})
+    response.raise_for_status()
+    request_id = response.json()["request_id"]
+    print(api.get(f"/v1/requests/{request_id}").json())
 ```
 
+Swagger API на хосте доступен по адресу [127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). Сценарии проверки, которые посылают старый заголовок `X-Client-Id`, требуют явного включения `DEMO_TRUST_CLIENT_HEADER=1` и пересоздания контейнера API. Используйте этот режим только в локальном демо. Пример запуска проверок приведён ниже.
+
 Воркер обрабатывает запрос асинхронно. Если статус ещё `pending` или `processing`, повторите GET. Для подтверждённого FAQ ожидайте `decision: auto` и текст в `reply.text`.
+
+## Кабинет оператора
+
+Откройте [очередь L2](https://localhost:5173/operator). Для локального демо используйте токен `dev-operator` или `dev-lead`. Кабинет использует существующий API операторов. Токен хранится в памяти страницы, после перезагрузки его нужно ввести снова.
+
+В очереди можно отфильтровать тикеты по статусу и приоритету, посмотреть SLA, переписку и черновик агента, отправить ответ клиенту и изменить статус. Ответ с отметкой «Закрыть тикет после ответа» сразу переводит тикет в статус «Решён».
+
+## Перед сдачей
+
+В [сценарии репетиции](docs/DEMO.md) описаны проверки тарифа, сбоя приложения, незнакомого списания и действий оператора. Настройка каналов, пакетный прогон и API описаны в [контракте](docs/FRONTEND.md).
+
+Docker Compose по умолчанию запускает локальное демо с известными токенами на петлевом интерфейсе. Для отдельного развёртывания укажите `DEMO_MODE=0`, настройте собственные учётные записи и секреты, используйте доверенный TLS-сертификат и авторизованный шлюз. Демо-редактирование CRM включается только при `CRM_ADMIN_ENABLED=1` вместе с демо-режимом.
 
 ## Компоненты
 
@@ -48,6 +74,19 @@ docker compose up -d agent
 
 ## Проверки
 
+Внутреннее ядро, стратегии Supervisor, расчётные инструменты и проверки описаны в [документации Supervisor](docs/SUPERVISOR.md).
+
+Результаты локальной оценки и ограничения приведены в [отчёте](REPORT.md). Порядок показа, сценарии и статус каждого пункта — в [чек-листе](docs/CHECKLIST.md).
+
+Для репетиции используйте отдельную базу и свободные порты 15173 и 18080. Потребуется Docker Compose с поддержкой `!override`. Скрипт создаёт демонстрационные обращения и оценку ответа. Внешняя генерация отключена на этом стенде.
+
+```sh
+docker compose -p gpb-checklist -f docker-compose.yml -f compose.checklist.yml up -d --build --wait
+python -m scripts.checklist
+```
+
+Чат доступен на [тестовом стенде](https://localhost:15173), [кабинет оператора](https://localhost:15173/operator) — по токену локального демо. Для сквозных проверок отдельный стенд разрешает заголовок X-Client-Id. После показа остановите его командой `docker compose -p gpb-checklist -f docker-compose.yml -f compose.checklist.yml stop`. Для обновления базы знаний перезапустите API, агент, воркер и маршрутизатор.
+
 Для локальных тестов нужен Python 3.13. Сквозная проверка использует запущенный Docker Compose с локальной генерацией ответа.
 
 ```sh
@@ -55,11 +94,13 @@ python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/
 python -m pip install -r requirements.txt -r routing/requirements.txt -r routing/semantic-requirements.txt pytest
 python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', revision='e8f8c211226b894fcb81acc59f3b34ba3efd5f42', device='cpu')"
 python -m pytest -q routing tests
+DEMO_TRUST_CLIENT_HEADER=1 docker compose up -d api
 python scripts/smoke.py
+docker compose up -d api
 ```
 
 Сквозная проверка отправляет публичный FAQ, вопрос о порядке возврата и сообщение о мошенничестве. Она проверяет клиентский текст автоответа, создание тикетов и повтор запроса с тем же ключом идемпотентности.
 
 Клиентский API и WebSocket описаны в [контракте фронтенда](docs/FRONTEND.md). Для проверки внутреннего API агента используйте инструкцию в [документации агента](docs/ML_AGENT.md).
 
-Для разработки фронтенда запустите API и его зависимости через Compose. При остановленном контейнере `frontend` команды `npm ci` и `npm run dev` в папке `frontend` поднимут Vite на порту 5173. Vite проксирует запросы `/v1/` на локальный API.
+Для разработки фронтенда запустите API и его зависимости через Compose. При остановленном контейнере `frontend` команды `npm ci` и `npm run dev` в папке `frontend` поднимут Vite на порту 5173. Vite использует тот же локальный TLS-сертификат и проксирует запросы `/v1/` на локальный API.

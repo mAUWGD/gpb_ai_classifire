@@ -5,27 +5,116 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/v1/auth/login": {
+      "post": {
+        "tags": [
+          "client auth"
+        ],
+        "summary": "Login",
+        "operationId": "login_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "tags": [
+          "client auth"
+        ],
+        "summary": "Whoami",
+        "operationId": "whoami_v1_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "ClientSession": []
+          }
+        ]
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "client auth"
+        ],
+        "summary": "Logout",
+        "operationId": "logout_v1_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/public/card-tariffs": {
+      "get": {
+        "summary": "Tariff Document",
+        "operationId": "tariff_document_v1_public_card_tariffs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/requests": {
       "post": {
         "summary": "Create Request",
         "operationId": "create_request_v1_requests_post",
-        "parameters": [
+        "security": [
           {
-            "name": "x-client-id",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Client-Id"
-            }
-          },
+            "ClientSession": []
+          }
+        ],
+        "parameters": [
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -81,6 +170,11 @@
       "post": {
         "summary": "Reply In Conversation",
         "operationId": "reply_in_conversation_v1_conversations__conversation_id__messages_post",
+        "security": [
+          {
+            "ClientSession": []
+          }
+        ],
         "parameters": [
           {
             "name": "conversation_id",
@@ -89,22 +183,6 @@
             "schema": {
               "type": "string",
               "title": "Conversation Id"
-            }
-          },
-          {
-            "name": "x-client-id",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Client-Id"
             }
           },
           {
@@ -162,6 +240,11 @@
       "get": {
         "summary": "Get Request",
         "operationId": "get_request_v1_requests__request_id__get",
+        "security": [
+          {
+            "ClientSession": []
+          }
+        ],
         "parameters": [
           {
             "name": "request_id",
@@ -170,22 +253,6 @@
             "schema": {
               "type": "string",
               "title": "Request Id"
-            }
-          },
-          {
-            "name": "x-client-id",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Client-Id"
             }
           }
         ],
@@ -213,10 +280,15 @@
         }
       }
     },
-    "/v1/requests/{request_id}/feedback": {
-      "post": {
-        "summary": "Request Feedback",
-        "operationId": "request_feedback_v1_requests__request_id__feedback_post",
+    "/v1/requests/{request_id}/sources/{index}": {
+      "get": {
+        "summary": "Request Source",
+        "operationId": "request_source_v1_requests__request_id__sources__index__get",
+        "security": [
+          {
+            "ClientSession": []
+          }
+        ],
         "parameters": [
           {
             "name": "request_id",
@@ -228,19 +300,56 @@
             }
           },
           {
-            "name": "x-client-id",
-            "in": "header",
-            "required": false,
+            "name": "index",
+            "in": "path",
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
+              "type": "integer",
+              "title": "Index"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/plain": {
+                "schema": {
                   "type": "string"
-                },
-                {
-                  "type": "null"
                 }
-              ],
-              "title": "X-Client-Id"
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/requests/{request_id}/feedback": {
+      "post": {
+        "summary": "Request Feedback",
+        "operationId": "request_feedback_v1_requests__request_id__feedback_post",
+        "security": [
+          {
+            "ClientSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
             }
           }
         ],
@@ -280,6 +389,11 @@
       "get": {
         "summary": "Get Conversation",
         "operationId": "get_conversation_v1_conversations__conversation_id__get",
+        "security": [
+          {
+            "ClientSession": []
+          }
+        ],
         "parameters": [
           {
             "name": "conversation_id",
@@ -291,7 +405,7 @@
             }
           },
           {
-            "name": "x-client-id",
+            "name": "if-none-match",
             "in": "header",
             "required": false,
             "schema": {
@@ -303,7 +417,221 @@
                   "type": "null"
                 }
               ],
-              "title": "X-Client-Id"
+              "title": "If-None-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/integrations/requests": {
+      "post": {
+        "summary": "Create Integration Request",
+        "operationId": "create_integration_request_v1_integrations_requests_post",
+        "parameters": [
+          {
+            "name": "x-integration-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Integration-Token"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationMessage"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/integrations/clients/{client_id}/requests/{request_id}": {
+      "get": {
+        "summary": "Integration Request Status",
+        "operationId": "integration_request_status_v1_integrations_clients__client_id__requests__request_id__get",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Client Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          },
+          {
+            "name": "x-integration-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Integration-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestStatusOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/integrations/clients/{client_id}/conversations/{conversation_id}": {
+      "get": {
+        "summary": "Integration Conversation",
+        "operationId": "integration_conversation_v1_integrations_clients__client_id__conversations__conversation_id__get",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Client Id"
+            }
+          },
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "if-none-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-None-Match"
+            }
+          },
+          {
+            "name": "x-integration-token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Integration-Token"
             }
           }
         ],
@@ -509,6 +837,11 @@
       "get": {
         "summary": "List Tickets",
         "operationId": "list_tickets_v1_tickets_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "queue",
@@ -566,6 +899,17 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           }
         ],
         "responses": {
@@ -587,18 +931,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/tickets/{ticket_id}": {
       "get": {
         "summary": "Get Ticket",
         "operationId": "get_ticket_v1_tickets__ticket_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "ticket_id",
@@ -607,6 +951,41 @@
             "schema": {
               "type": "string",
               "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "message_limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 200,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Message Limit"
+            }
+          },
+          {
+            "name": "before_message",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Message"
             }
           }
         ],
@@ -629,18 +1008,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/tickets/{ticket_id}/reply": {
       "post": {
         "summary": "Reply Ticket",
         "operationId": "reply_ticket_v1_tickets__ticket_id__reply_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "ticket_id",
@@ -649,6 +1028,22 @@
             "schema": {
               "type": "string",
               "title": "Ticket Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
             }
           }
         ],
@@ -681,18 +1076,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/tickets/{ticket_id}/actions": {
       "post": {
         "summary": "Ticket Action",
         "operationId": "ticket_action_v1_tickets__ticket_id__actions_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "ticket_id",
@@ -733,18 +1128,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/tickets/{ticket_id}/status": {
       "post": {
         "summary": "Ticket Status",
         "operationId": "ticket_status_v1_tickets__ticket_id__status_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "ticket_id",
@@ -785,18 +1180,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/requests/{request_id}/trace": {
       "get": {
         "summary": "Request Trace",
         "operationId": "request_trace_v1_requests__request_id__trace_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "request_id",
@@ -827,12 +1222,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/stats": {
@@ -845,16 +1235,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
               }
             }
           }
@@ -870,6 +1250,11 @@
       "post": {
         "summary": "Create User",
         "operationId": "create_user_v1_admin_users_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -899,16 +1284,16 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       },
       "get": {
         "summary": "List Users",
         "operationId": "list_users_v1_admin_users_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "role",
@@ -963,18 +1348,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/admin/users/{user_id}": {
       "get": {
         "summary": "Get User",
         "operationId": "get_user_v1_admin_users__user_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "user_id",
@@ -1005,16 +1390,16 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       },
       "patch": {
         "summary": "Patch User",
         "operationId": "patch_user_v1_admin_users__user_id__patch",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "user_id",
@@ -1055,18 +1440,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/admin/users/{user_id}/rotate-token": {
       "post": {
         "summary": "Rotate Token",
         "operationId": "rotate_token_v1_admin_users__user_id__rotate_token_post",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "user_id",
@@ -1097,18 +1482,18 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/admin/audit": {
       "get": {
         "summary": "Audit",
         "operationId": "audit_v1_admin_audit_get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "limit",
@@ -1142,12 +1527,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/v1/admin/clients": {
@@ -1162,16 +1542,6 @@
                 "schema": {}
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
           }
         },
         "security": [
@@ -1184,14 +1554,14 @@
         "summary": "Create Client",
         "operationId": "create_client_v1_admin_clients_post",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ClientCreateIn"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "201": {
@@ -1224,6 +1594,11 @@
       "get": {
         "summary": "Get Client",
         "operationId": "get_client_v1_admin_clients__client_id__get",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "client_id",
@@ -1254,16 +1629,16 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       },
       "patch": {
         "summary": "Patch Client",
         "operationId": "patch_client_v1_admin_clients__client_id__patch",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "client_id",
@@ -1304,16 +1679,16 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       },
       "delete": {
         "summary": "Delete Client",
         "operationId": "delete_client_v1_admin_clients__client_id__delete",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "client_id",
@@ -1344,18 +1719,29 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          }
-        ]
+        }
       }
     },
     "/health": {
       "get": {
         "summary": "Health",
         "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Ready",
+        "operationId": "ready_ready_get",
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1402,7 +1788,6 @@
             "title": "Action"
           },
           "params": {
-            "additionalProperties": true,
             "type": "object",
             "title": "Params"
           },
@@ -1477,7 +1862,6 @@
           "file": {
             "type": "string",
             "format": "binary",
-            "contentMediaType": "application/octet-stream",
             "title": "File"
           }
         },
@@ -1653,6 +2037,106 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "IntegrationMessage": {
+        "properties": {
+          "channel": {
+            "type": "string",
+            "enum": [
+              "app_chat",
+              "web_chat",
+              "email",
+              "web_form",
+              "messenger"
+            ],
+            "title": "Channel"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "external_thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Thread Id"
+          },
+          "channel_message_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel Message Id"
+          },
+          "attachments_meta": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentMeta"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Attachments Meta"
+          },
+          "timestamp": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timestamp"
+          },
+          "client_id": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Client Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel",
+          "text",
+          "client_id"
+        ],
+        "title": "IntegrationMessage"
+      },
+      "LoginIn": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Client Id"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "password"
+        ],
+        "title": "LoginIn"
+      },
       "ReplyIn": {
         "properties": {
           "text": {
@@ -1746,33 +2230,9 @@
       },
       "RequestStatusOut": {
         "properties": {
-          "request_id": {
-            "type": "string",
-            "title": "Request Id"
-          },
-          "conversation_id": {
-            "type": "string",
-            "title": "Conversation Id"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "decision": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Decision"
-          },
           "classification": {
             "anyOf": [
               {
-                "additionalProperties": true,
                 "type": "object"
               },
               {
@@ -1823,6 +2283,47 @@
               }
             ],
             "title": "Escalation Reason"
+          },
+          "handoff_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Reason"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "conversation_id": {
+            "type": "string",
+            "title": "Conversation Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
           }
         },
         "type": "object",
@@ -1957,13 +2458,6 @@
           "type": {
             "type": "string",
             "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
           }
         },
         "type": "object",
@@ -1976,6 +2470,11 @@
       }
     },
     "securitySchemes": {
+      "ClientSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "support_session"
+      },
       "BearerAuth": {
         "type": "http",
         "description": "Введите токен без префикса Bearer.",

@@ -3,6 +3,8 @@ import json
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from .client_auth import SESSION_COOKIE, demo_client_id, same_origin, session_client_id
+from .db import SessionLocal
 from .realtime import MAX_SUBSCRIPTIONS, hub, load_snapshot
 
 MAX_MESSAGE_CHARS = 4096
@@ -10,20 +12,32 @@ MAX_MESSAGE_CHARS = 4096
 router = APIRouter(prefix="/v1")
 
 
+def _session_identity(token: str) -> str | None:
+    with SessionLocal() as db:
+        return session_client_id(db, token)
+
+
 @router.websocket("/ws")
 async def ws_endpoint(ws: WebSocket) -> None:
-    # Браузер не умеет ставить заголовки в WebSocket, поэтому для демо допускаем query-параметр.
-    # В реальной системе личность задаёт шлюз (cookie или токен), а не клиент.
-    client_id = ws.headers.get("x-client-id") or ws.query_params.get("client_id")
+    if not same_origin(ws.headers.get("origin"), ws.headers.get("host")):
+        await ws.close(code=1008)
+        return
+    token = ws.cookies.get(SESSION_COOKIE)
+    client_id = await asyncio.to_thread(_session_identity, token) if token else demo_client_id(
+        ws.headers.get("x-client-id") or ws.query_params.get("client_id")
+    )
     if not client_id:
-        await ws.close(code=1008, reason="client_id required")
+        await ws.close(code=1008, reason="authentication required")
         return
 
     await ws.accept()
-    hub.register(ws, client_id)
+    hub.register(ws, client_id, token)
     try:
         while True:
             raw = await ws.receive_text()
+            if token and await asyncio.to_thread(_session_identity, token) != client_id:
+                await ws.close(code=1008, reason="session expired")
+                return
             if len(raw) > MAX_MESSAGE_CHARS:
                 await ws.send_json({"type": "error", "code": "payload_too_large"})
                 continue
@@ -33,6 +47,9 @@ async def ws_endpoint(ws: WebSocket) -> None:
                 await ws.send_json({"type": "error", "code": "validation_error"})
                 continue
 
+            if not isinstance(msg, dict):
+                await ws.send_json({"type": "error", "code": "validation_error"})
+                continue
             kind = msg.get("type")
             if kind == "ping":
                 await ws.send_json({"type": "pong"})

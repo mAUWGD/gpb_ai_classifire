@@ -68,6 +68,11 @@ def evaluate(gold_rows: dict[str, dict[str, Any]], pred_rows: list[dict[str, Any
     latencies = [float(p.get("latency_ms") or 0) for _, p in joined]
     report["latency_ms_p50"] = percentile(latencies, 50)
     report["latency_ms_p95"] = percentile(latencies, 95)
+    readiness = [float(p["first_reply_ready_ms"]) for _, p in joined if p.get("first_reply_ready_ms") is not None]
+    if readiness:
+        report["first_reply_ready_rows"] = len(readiness)
+        report["first_reply_ready_ms_p50"] = percentile(readiness, 50)
+        report["first_reply_ready_ms_p95"] = percentile(readiness, 95)
     report["cost_usd_per_request"] = round(
         sum(float(p.get("cost_usd") or 0) for _, p in joined) / len(joined), 6
     )

@@ -56,6 +56,8 @@ def decide(
     agent_error: str | None,
     segment: str | None,
     repeat_clarify: bool,
+    *,
+    demo_source: str | None = None,
 ) -> Decision:
     if agent is None:
         rule = AGENT_ERROR_RULES.get(agent_error or "", "agent_unavailable")
@@ -82,10 +84,25 @@ def decide(
             if agent.needs_clarification and agent.clarify_question and not routing.requires_hitl_review:
                 return _uncertain("uncertain", agent, repeat_clarify)
             return Decision("l2", "agent_l2", agent.priority, reason=routing.reason)
-        if (segment in PRIVATE_SEGMENTS or agent.needs_clarification or agent.complexity != "simple"
-                or len(agent.intents) != 1 or agent.tone == "negative"):
+        verified_plan = (routing.verified_plan and agent.supervisor is not None
+                         and agent.supervisor.status == "PASS"
+                         and set(agent.intents) == set(agent.supervisor.intents)
+                         and {v.validator for v in agent.supervisor.validations}
+                         == {"grounding", "math", "completeness", "context", "quality", "policy"}
+                         and len(agent.supervisor.validations) == 6
+                         and all(v.status == "pass" or (v.validator == "math" and v.status == "not_applicable"
+                                                        and not agent.supervisor.calculations)
+                                 for v in agent.supervisor.validations))
+        if (segment in PRIVATE_SEGMENTS or agent.needs_clarification or agent.tone == "negative"
+                or ((agent.complexity != "simple" or len(agent.intents) != 1) and not verified_plan)):
             return Decision("l2", "agent_l1_requires_operator", agent.priority)
         public_knowledge = routing.answer_origin == "public_knowledge"
+        if (demo_source and re.fullmatch(r"synthetic_bank\.products#SYN-(?:statement_account|card_order|loan)-\d+", demo_source)
+                and agent.subcategory in KB_AUTO_SUBCATEGORIES and agent.confidence >= AUTO_MIN_CONFIDENCE
+                and agent.reply and agent.reply.sources == [demo_source] and agent.reply.grounding >= GROUNDING_MIN):
+            return Decision("auto", "grounded_demo_product", agent.priority)
+        if agent.supervisor is not None and agent.supervisor.status != "PASS":
+            return Decision("l2", "supervisor_not_passed", agent.priority)
         if ((public_knowledge or agent.subcategory in KB_AUTO_SUBCATEGORIES) and agent.confidence >= AUTO_MIN_CONFIDENCE
                 and agent.reply and agent.reply.sources and agent.reply.grounding >= GROUNDING_MIN
                 and all(_KB_SOURCE.fullmatch(source) for source in agent.reply.sources)):

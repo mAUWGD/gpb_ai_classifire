@@ -28,15 +28,22 @@ class AgentClient:
             raise AgentUnavailable("circuit open")
 
         last_error = "unknown"
+        deadline = time.monotonic() + self._http.timeout.read
         for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
                 resp = self._http.post(
                     "/v1/process",
+                    timeout=remaining,
                     json=payload,
                     headers={"Idempotency-Key": payload["idempotency_key"]},
                 )
             except httpx.TransportError as exc:
                 last_error = type(exc).__name__
+                if isinstance(exc, httpx.ReadTimeout):
+                    break
                 time.sleep(0.1 * (attempt + 1))
                 continue
 

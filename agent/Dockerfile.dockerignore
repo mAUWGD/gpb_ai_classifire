@@ -4,6 +4,7 @@
 !app/
 !app/pipeline/
 !app/pipeline/contract.py
+!app/pipeline/public_terms.py
 !routing/
 !routing/*.py
 !routing/requirements.txt

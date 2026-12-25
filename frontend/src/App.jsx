@@ -7,11 +7,61 @@ import { ProfilePage } from './pages/ProfilePage.jsx'
 import { ChatPage } from './pages/ChatPage.jsx'
 import { TransfersPage } from './pages/TransfersPage.jsx'
 import { getProduct } from './data/products.js'
+import { getSession, login, logout } from './data/supportApi.js'
+import { OperatorPage } from './pages/OperatorPage.jsx'
+import { SignInPage } from './pages/SignInPage.jsx'
 import './App.css'
 
 const validPages = ['home', 'products', 'profile', 'history', 'chat', 'transfers']
 
 export default function App() {
+  return /^\/operator\/?$/.test(window.location.pathname) ? <OperatorPage /> : <ClientApp />
+}
+
+function ClientApp() {
+  const [session, setSession] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const expire = () => {
+      setSession(null)
+      setError('Сессия завершилась. Войдите снова.')
+    }
+    window.addEventListener('support-session-expired', expire)
+    getSession(controller.signal)
+      .then(setSession)
+      .catch((failure) => {
+        if (!controller.signal.aborted && failure.status !== 401) setError(failure.message)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => {
+      controller.abort()
+      window.removeEventListener('support-session-expired', expire)
+    }
+  }, [])
+
+  async function signIn(clientId, password) {
+    const authenticated = await login(clientId, password)
+    setError('')
+    setSession(authenticated)
+  }
+
+  async function signOut() {
+    await logout()
+    setSession(null)
+    setError('')
+  }
+
+  if (loading) return <div className="sign-in" role="status">Проверяем сессию…</div>
+  if (!session) return <SignInPage onSignIn={signIn} sessionError={error} />
+  return <Account onSignOut={signOut} />
+}
+
+function Account({ onSignOut }) {
   const [page, setPage] = useState('home')
   const [section, setSection] = useState(null)
 
@@ -36,7 +86,7 @@ export default function App() {
   }
 
   return (
-    <Layout page={page} onNavigate={navigate}>
+    <Layout page={page} onNavigate={navigate} onSignOut={onSignOut}>
       {page === 'home' && <HomePage onNavigate={navigate} />}
       {page === 'products' && !section && (
         <ProductsPage onOpenProduct={openSection} />

@@ -6,16 +6,19 @@
 
 import logging
 import time
+from collections.abc import Callable
 from decimal import Decimal
+from threading import Event as StopSignal, Thread
 from typing import Any
 
 from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from ..config import MAX_ATTEMPTS, SLA_SWEEP_S, WORKER_LEASE_S, WORKER_POLL_S
+from ..config import DELIVERY_POLL_S, MAX_ATTEMPTS, SLA_SWEEP_S, WORKER_LEASE_S, WORKER_POLL_S
 from ..crm_client import CrmClient, CrmUnavailable
 from ..db import SessionLocal, engine
+from ..knowledge_sources import citeable_sources, knowledge_version
 from ..models import Conversation, Delivery, Event, Message, Request, Ticket, Trace, new_id, utcnow
 from ..realtime import emit
 from .agent_client import AgentClient, AgentInvalid, AgentUnavailable
@@ -163,7 +166,7 @@ def process(claim, agent: AgentClient, crm: CrmClient) -> None:
     decision = decide(agent_resp, agent_err, segment, data["repeat_clarify"])
 
     with SessionLocal() as db:
-        _execute(db, data, decision, agent_resp, agent_err, crm_degraded, crm_ms, agent_ms)
+        _execute(db, data, decision, agent_resp, agent_err, crm_degraded, crm_ms, agent_ms, attempt=claim.attempts)
         db.commit()
 
 
@@ -233,6 +236,8 @@ def _execute(
     crm_degraded: bool,
     crm_ms: int,
     agent_ms: int,
+    *,
+    attempt: int | None = None,
 ) -> None:
     now = utcnow()
     rid = data["request_id"]
@@ -240,16 +245,25 @@ def _execute(
     # Защита от повторного исполнения: если аренда истекла и запрос уже обработан другим воркером,
     # второй раз сообщение клиенту не пишем
     locked = db.get(Request, rid, with_for_update=True)
-    if locked is None or locked.status == "done":
+    if locked is None or locked.status == "done" or (
+        attempt is not None and (locked.status != "processing" or locked.attempts != attempt)
+    ):
         db.rollback()
         return
 
     # Трейсы: по одной строке на шаг, только маскированные данные
     agent_output = {}
+    if resp and resp.supervisor:
+        agent_output["supervisor"] = resp.supervisor.model_dump()
     if resp and resp.entities:
         agent_output["entities"] = resp.entities
     if resp and resp.operator_draft and decision.branch in ("l2", "escalated"):
         agent_output["operator_draft"] = resp.operator_draft.model_dump()
+    sources = resp.reply.sources if decision.branch == "auto" and resp and resp.reply else []
+    source_version = knowledge_version() if sources else None
+    if sources:
+        agent_output["sources"] = sources
+        agent_output["knowledge_version"] = source_version
     db.add(Trace(
         request_id=rid, step="context", latency_ms=crm_ms,
         error="crm_degraded" if crm_degraded else None, versions={}, created_at=now,
@@ -276,14 +290,15 @@ def _execute(
     ticket_id = None
     ticket_reused = False
     escalation_reason = None
+    handoff_reason = None
 
     if decision.branch in ("l2", "escalated"):
         ticket_id, ticket_reused = _create_ticket(db, data, resp, decision, now)
         text_out = HANDOVER_TEXT
         conv_status = "awaiting_operator"
         event_type = "routed_l2" if decision.branch == "l2" else "escalated"
-        if decision.branch == "escalated":
-            escalation_reason = decision.reason
+        handoff_reason = decision.reason or decision.rule
+        escalation_reason = handoff_reason
     elif decision.branch == "clarify":
         text_out = (resp.clarify_question if resp and resp.clarify_question else DEFAULT_CLARIFY)
         conv_status = "awaiting_client"
@@ -293,6 +308,7 @@ def _execute(
         conv_status = "open"
         event_type = "auto_resolved"
 
+    text_out = mask_pii(text_out)
     msg = Message(
         id=new_id("msg"), conversation_id=data["conversation_id"], author="agent",
         text=text_out, ticket_id=ticket_id, created_at=now,
@@ -306,7 +322,7 @@ def _execute(
     ))
     db.add(Event(
         conversation_id=data["conversation_id"], request_id=rid, ticket_id=ticket_id,
-        type=event_type, payload={"rule": decision.rule, "branch": decision.branch, "ticket_reused": ticket_reused},
+        type=event_type, payload={"rule": decision.rule, "branch": decision.branch, "ticket_reused": ticket_reused, "reason": handoff_reason},
         created_at=now,
     ))
     db.execute(
@@ -320,9 +336,13 @@ def _execute(
             "category": resp.category,
             "subcategory": resp.subcategory,
             "complexity": resp.complexity,
-            "priority": resp.priority,
+            "priority": decision.priority,
         } if resp else None,
         "reply": {"text": text_out},
+        "reply_message_id": msg.id,
+        "sources": citeable_sources(sources) if source_version else [],
+        "knowledge_version": source_version,
+        "handoff_reason": handoff_reason,
         "ticket_id": ticket_id,
         "clarify_question": text_out if decision.branch == "clarify" else None,
         "escalation_reason": escalation_reason,
@@ -349,25 +369,57 @@ def _execute(
 
 # ---------- цикл ----------
 
+def _run_periodic(name: str, task: Callable[[], int], next_at: float, interval: float) -> float:
+    now = time.monotonic()
+    if now < next_at:
+        return next_at
+    try:
+        task()
+    except Exception:
+        log.exception("%s failed; will retry on the next interval", name)
+    return time.monotonic() + interval
+
+
+def run_maintenance(stop: StopSignal, name: str, task: Callable[[], int], interval: float) -> None:
+    next_at = 0.0
+    while not stop.is_set():
+        next_at = _run_periodic(name, task, next_at, interval)
+        stop.wait(max(0, next_at - time.monotonic()))
+
+
 def run_forever() -> None:
     agent = AgentClient()
     crm = CrmClient()
+    stop = StopSignal()
+    maintenance = [
+        Thread(target=run_maintenance, args=(stop, name, task, interval), name=name, daemon=True)
+        for name, task, interval in (
+            ("delivery", deliver_batch, DELIVERY_POLL_S),
+            ("sla-sweep", sweep, SLA_SWEEP_S),
+        )
+    ]
+    for thread in maintenance:
+        thread.start()
     log.info("worker started")
-    last_sweep = 0.0
-    while True:
-        claim = claim_one()
-        if claim is None:
-            deliver_batch()
-            if time.monotonic() - last_sweep >= SLA_SWEEP_S:
-                sweep()
-                last_sweep = time.monotonic()
-            time.sleep(WORKER_POLL_S)
-            continue
-        try:
-            process(claim, agent, crm)
-        except Exception:
-            # Аренда истечёт, запрос вернётся в очередь. После MAX_ATTEMPTS уйдёт человеку
-            log.exception("request %s failed, lease will expire", claim.request_id)
+    try:
+        while True:
+            try:
+                claim = claim_one()
+            except Exception:
+                log.exception("could not claim a request")
+                time.sleep(WORKER_POLL_S)
+                continue
+            if claim is None:
+                time.sleep(WORKER_POLL_S)
+                continue
+            try:
+                process(claim, agent, crm)
+            except Exception:
+                log.exception("request %s failed, lease will expire", claim.request_id)
+    finally:
+        stop.set()
+        for thread in maintenance:
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":

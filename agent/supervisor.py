@@ -1,0 +1,458 @@
+"""Adaptive execution of the agent's read-only plans."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from datetime import date
+import os
+import re
+from time import monotonic
+
+from agent.calculation_plan import NeedParameters, calculator_topic, plan_calculation
+from agent.calculator import ParameterError
+from agent.evidence import EvidenceGate, hybrid_search, metadata, source_text
+from agent.entities import extract_entities
+from agent.generation import draft_for_operator, eligible_public_question
+from agent.validators import NAMES, audit_checks, basic_checks, verdict
+from app.pipeline.contract import (
+    AgentResponse, Reply, RoutingAdvice, SupervisorTrace, Usage, Versions,
+)
+from routing.knowledge_taxonomy import TOPICS_BY_ID
+from routing.routing_policy import is_information_question
+
+
+_QUESTION_START = r"(?:как|где|куда|когда|сколько|како\w*|можно ли|есть ли|что такое|рассчитайте|посчитайте|расскажите|объясните)"
+_SPLIT = re.compile(r"[?;]\s*(?=" + _QUESTION_START + r"\b)|\s+(?:и|а также|заодно)\s+(?=" + _QUESTION_START + r"\b)", re.I)
+_COMPLEX = re.compile(r"\b(?:сравните|сравнить|в чем разница|в чём разница|чем отличается|какие различия|в каких случаях)\b", re.I)
+_CONDITIONS = re.compile(r"\b(?:при условии|если|в случае|исключени\w*|ограничени\w*|одновременно)\b", re.I)
+_SIMPLE_FOLLOWUP = re.compile(r"^(?:что (?:делать|мне делать)|как быть|куда обратиться|что посоветуете)[?! .]*$", re.I)
+_DEPENDENT_FOLLOWUP = re.compile(
+    r"^(?:сколько\s+(?:я|у меня|мне|уже)\b|как\s+(?:ее|её|его|это|их)\b|"
+    r"когда\s+(?:у меня|мне)\b|где\s+(?:ее|её|его|это|их)\b)", re.I,
+)
+_SAFE_REASONS = {"standard_first_line_service", "missing_topic_requires_clarification",
+                 "knowledge_topic_requires_specialist", "operation_procedure_question"}
+_LABELS = {"income": "Доход", "total": "Итого", "payment": "Ежемесячный платёж",
+           "overpayment": "Переплата", "fee": "Комиссия", "cashback": "Кешбэк"}
+
+
+def total_usage(usages):
+    return Usage(tokens_in=sum(u.tokens_in for u in usages), tokens_out=sum(u.tokens_out for u in usages),
+                 cost_usd=sum(u.cost_usd for u in usages))
+
+
+def independent_questions(text):
+    parts = [part.strip(" ,;") for part in _SPLIT.split(text) if part.strip(" ,;")]
+    if len(parts) <= 1 or any(_SIMPLE_FOLLOWUP.fullmatch(part) or _DEPENDENT_FOLLOWUP.search(part) for part in parts[1:]):
+        return [text]
+    return parts
+
+
+def allowed(route):
+    classification = route.get("classification") or {}
+    return (not route["safety"]["is_blocked"] and not route["requires_hitl_review"]
+            and not route["requires_human_confirmation"] and route["first_queue"] != "HITL"
+            and classification.get("operation_intent") in {"other", "procedure"}
+            and route["reason"] in _SAFE_REASONS)
+
+
+@dataclass
+class Task:
+    text: str
+    topic: str
+    tool: bool = False
+    route: dict | None = None
+
+
+@dataclass
+class TaskResult:
+    reply: Reply | None = None
+    validations: list = field(default_factory=list)
+    claims: list = field(default_factory=list)
+    calculations: list = field(default_factory=list)
+    usages: list = field(default_factory=list)
+    models: list = field(default_factory=list)
+    attempts: int = 0
+    clarification: str | None = None
+    revisions: list = field(default_factory=list)
+    evidence: list = field(default_factory=list)
+
+
+def describe_sources(sources, topic):
+    version, effective = metadata()
+    scope = TOPICS_BY_ID[topic].category_title if topic in TOPICS_BY_ID else topic
+    result = []
+    for source in sources:
+        fragment = source_text(source)
+        conditions = [line for line in fragment.splitlines() if re.search(
+            r"если|при |кроме|до |от |лимит|зависит|только|не ", line, re.I)]
+        result.append(dict(source=source, fragment=fragment, product_scope=scope, version=version,
+                           effective_from=effective.isoformat(), conditions=conditions))
+    return result
+
+
+class RequiredReview(Exception):
+    def __init__(self, route):
+        self.route = route
+
+
+def _format_calculation(calc):
+    p = calc.parameters
+    lines = []
+    if "principal" in p:
+        lines.append(f"При заданных вами параметрах: сумма {p['principal']} ₽, ставка {p['annual_rate']}% годовых.")
+    if "amount" in p:
+        lines.append(f"Сумма {p['amount']} ₽, ставка {p['rate']}%.")
+    if "start" in p:
+        start, end = date.fromisoformat(p["start"]), date.fromisoformat(p["end"])
+        lines.append(f"Период с {start:%d.%m.%Y} по {end:%d.%m.%Y} ({calc.intermediate['days']} дн.).")
+    if "months" in p:
+        lines.append(f"Срок {p['months']} мес.")
+    if p.get("cashflows"):
+        lines.append("Изменения остатка: " + ", ".join(f"{f['date']} — {f['amount']} ₽" for f in p["cashflows"]) + ".")
+    if "already_earned" in p:
+        lines.append(f"Уже начислено {p['already_earned']} бонусов, месячный лимит {p['monthly_cap']}.")
+    if "free_remaining" in p:
+        lines.append(f"Остаток бесплатного лимита {p['free_remaining']} ₽.")
+    unit = " бонусов" if calc.tool == "calculate_cashback" else " ₽"
+    lines.extend(f"{_LABELS[key]} — {value.replace('.', ',')}{unit}." for key, value in calc.result.items())
+    lines.extend(calc.assumptions)
+    return " ".join(lines)
+
+
+def _aggregate(results):
+    outcomes = []
+    for name in NAMES:
+        checks = [check for result in results for check in result.validations if check.validator == name]
+        failures = [issue for check in checks if check.status == "fail" for issue in check.issues]
+        if failures:
+            outcomes.append(checks[0].model_copy(update={"status": "fail", "issues": failures}))
+        elif len(checks) != len(results):
+            outcomes.append(verdict(name, "Проверка части плана не выполнена"))
+        else:
+            outcomes.append(verdict(name, applicable=any(check.status == "pass" for check in checks)))
+    return outcomes
+
+
+class Supervisor:
+    def __init__(self, gateway, router, embed=None, *, revision_limit=None, budget=28, fast_answer=None):
+        self.gateway = gateway
+        self.router = router
+        self.embed = embed
+        self.fast_answer = fast_answer
+        configured = int(os.getenv("AGENT_MAX_REVISIONS", "2")) if revision_limit is None else revision_limit
+        self.revision_limit = min(5, max(0, configured))
+        self.deadline = monotonic() + budget
+        self.planning_usage = []
+
+    def review_topics(self, body, route):
+        primary = (route.get("classification") or {}).get("subcategory") or "other"
+        topics = [primary]
+        if route["safety"]["is_blocked"]:
+            return topics
+        parts = independent_questions(route["normalized_text"])
+        if len(parts) <= 1:
+            return topics
+        for part in parts[:5]:
+            if monotonic() >= self.deadline:
+                break
+            try:
+                result = self.router({"request_id": body.request_id, "text": part, "channel": body.channel,
+                                      "client_segment": body.client.segment if body.client else None,
+                                      "attachments_meta": []})
+            except Exception:
+                break
+            topic = (result.get("classification") or {}).get("subcategory")
+            if topic and topic not in topics and len(topics) < 5:
+                topics.append(topic)
+        return topics
+
+    def _plan(self, body, route, *, force=False):
+        text = route["normalized_text"]
+        parts = independent_questions(text)
+        calculation = calculator_topic(text)
+        knowledge = (route.get("classification") or {}).get("knowledge_topic") or {}
+        margin = knowledge.get("match_margin")
+        ambiguous = isinstance(margin, (int, float)) and margin < .01 and len(text) > 120
+        complex_question = bool(self.gateway and (
+            _COMPLEX.search(text) or len(text) > 160 and len(_CONDITIONS.findall(text)) >= 2
+            or ambiguous
+        ))
+        if not (force or len(parts) > 1 or calculation or complex_question):
+            return None
+        if len(parts) > 5:
+            return []
+        if complex_question and len(parts) == 1 and not calculation and not re.search(r"\d|REDACTED", text):
+            context = body.model_copy(update={"text": text})
+            candidate, usage = self.gateway.decompose(context, deadline=self.deadline)
+            self.planning_usage.append(usage)
+            if isinstance(candidate, dict) and isinstance(candidate.get("parts"), list):
+                proposed = candidate["parts"]
+                remaining = text
+                valid = 1 <= len(proposed) <= 5
+                for part in proposed:
+                    if not isinstance(part, str) or not part.strip() or part not in remaining:
+                        valid = False
+                        break
+                    remaining = remaining.replace(part, "", 1)
+                if valid and not re.search(r"\w", re.sub(r"\b(?:и|а также|заодно)\b", "", remaining, flags=re.I)):
+                    parts = proposed
+        tasks = []
+        for part in parts:
+            task_route = route if len(parts) == 1 else self.router({
+                "request_id": body.request_id, "text": part, "channel": body.channel,
+                "client_segment": body.client.segment if body.client else None, "attachments_meta": [],
+            })
+            if not allowed(task_route):
+                if task_route["first_queue"] == "HITL" or task_route["requires_hitl_review"]:
+                    raise RequiredReview(task_route)
+                return []
+            topic = calculator_topic(part) or (task_route.get("classification") or {}).get("subcategory")
+            if topic is None or topic not in TOPICS_BY_ID:
+                return []
+            tasks.append(Task(part, topic, calculator_topic(part) is not None, task_route))
+        # Two related questions about one topic can use the existing complete
+        # FAQ path. Only distinct independently answerable topics split.
+        if len(tasks) > 1 and len({task.topic for task in tasks}) == 1 and not any(task.tool for task in tasks):
+            return None
+        return tasks
+
+    def _calculate(self, task):
+        result = TaskResult()
+        try:
+            plan = plan_calculation(task.text, task.topic)
+            for attempt in range(self.revision_limit + 1):
+                result.attempts = attempt + 1
+                calculation = plan.execute()
+                text = _format_calculation(calculation)
+                result.validations = basic_checks(text, plan.references, plan=plan, calculation=calculation)
+                if all(check.status != "fail" for check in result.validations):
+                    result.calculations = [asdict(calculation)]
+                    result.claims = [{"claim": text, "sources": list(plan.references), "tool": calculation.tool}]
+                    result.evidence = describe_sources(plan.references, task.topic)
+                    result.reply = Reply(text=text, sources=list(plan.references), grounding=1)
+                    return result
+                result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
+                                         "issues": [i.model_dump() for v in result.validations for i in v.issues]})
+        except NeedParameters as exc:
+            result.clarification = str(exc)
+            result.validations = [verdict("math", str(exc)), verdict("completeness", "Требуются параметры клиента")]
+        except (ParameterError, ValueError, ArithmeticError, KeyError, TypeError):
+            result.validations = [verdict("math", "Не удалось подтвердить параметры или формулу")]
+        return result
+
+    def _retrieve(self, task, expanded):
+        dates = extract_entities(task.text).get("dates", [])
+        as_of = date.fromisoformat(dates[0]) if len(dates) == 1 else date.today()
+        if as_of > date.today():
+            return []
+        terms = hybrid_search().search(task.text, task.topic, embed=self.embed, expanded=expanded, as_of=as_of)
+        if EvidenceGate.check(terms, task.topic, as_of=as_of):
+            return []
+        return [item.passage for item in terms]
+
+    def _answer(self, task, body, *, reasoning):
+        result = TaskResult()
+        # A reviewed local FAQ can cover a subtask without spending a model
+        # call. Complex product comparisons require extended retrieval.
+        if not reasoning and self.fast_answer is not None:
+            _, reply, usage, public = self.fast_answer(task.route, None, body.model_copy(update={"text": task.text}))
+            if reply and public:
+                result.validations = basic_checks(reply.text, reply.sources)
+                if all(v.status != "fail" for v in result.validations):
+                    result.reply = reply
+                    result.claims = [{"claim": reply.text, "sources": reply.sources}]
+                    result.evidence = describe_sources(reply.sources, task.topic)
+                    result.usages.append(usage)
+                    result.attempts = 1
+                    return result
+        if self.gateway is None or not eligible_public_question(task.text, task.topic, first_line=True):
+            result.validations = [verdict("context", "Требуется проверенный публичный ответ")]
+            return result
+        context = body.model_copy(update={"text": task.text})
+        feedback = None
+        passages = []
+        retrieve_again = True
+        for attempt in range(self.revision_limit + 1):
+            if monotonic() + 1 >= self.deadline:
+                break
+            result.attempts = attempt + 1
+            use_reasoning = reasoning or attempt > 0
+            if retrieve_again:
+                passages = self._retrieve(task, expanded=use_reasoning)
+            if not passages:
+                result.validations = [verdict("grounding", "Не найдены применимые фрагменты")]
+                result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
+                                         "action": "repeat_retrieval"})
+                continue
+            result.models.append(self.gateway.reasoning_model if use_reasoning else self.gateway.model)
+            version, effective = metadata()
+            def excerpt(p):
+                return f"Редакция {version}, с {effective:%d.%m.%Y}, раздел {p.section}\n{p.text}"
+            draft, usage = self.gateway.compose(task.text, [excerpt(p) for p in passages], context=context,
+                                                reasoning=use_reasoning, feedback=feedback, deadline=self.deadline)
+            result.usages.append(usage)
+            if draft is None:
+                feedback = "Первый ответ не сформирован. Проверьте полноту источников и все условия."
+                result.validations = [verdict("grounding", feedback)]
+                result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
+                                         "action": "repeat_retrieval"})
+                retrieve_again = True
+                continue
+            selected = [passages[i] for i in draft.passage_ids]
+            audit, usage = self.gateway.audit(task.text, draft.text, [excerpt(p) for p in selected],
+                                              context=context, deadline=self.deadline)
+            result.usages.append(usage)
+            reviews, claims = audit_checks(audit, draft.text, selected)
+            sources = list(dict.fromkeys(source for p in selected for source in (p.source, *p.related_sources)))
+            local = basic_checks(draft.text, sources)
+            result.validations = _aggregate([TaskResult(validations=[
+                next((v for v in reviews if v.validator == check.validator and v.status == "fail"), check)
+                for check in local
+            ])])
+            if all(check.status != "fail" for check in result.validations):
+                result.reply = Reply(text=draft.text, sources=sources, grounding=1)
+                result.claims = claims
+                result.evidence = describe_sources(sources, task.topic)
+                return result
+            feedback = "\n".join(f"{issue.claim}: {issue.reason}; {issue.recommended_action}"
+                                 for check in result.validations for issue in check.issues)
+            result.revisions.append({"status": "REVISE", "attempt": attempt + 1,
+                                     "issues": [i.model_dump() for v in result.validations for i in v.issues]})
+            retrieve_again = any(check.validator in {"context", "grounding", "completeness"}
+                                 and check.status == "fail" for check in result.validations)
+            if any(check.validator == "policy" and check.status == "fail" and
+                   any(issue.reason != "Проверка не вернула полный структурированный результат" for issue in check.issues)
+                   for check in result.validations):
+                break
+        return result
+
+    def run(self, body, route, versions: Versions, *, force=False):
+        if body.attachments_meta or not allowed(route):
+            return None
+        try:
+            tasks = self._plan(body, route, force=force)
+        except RequiredReview as exc:
+            risky = exc.route
+            topic = (route.get("classification") or {}).get("subcategory") or "other"
+            category = (route.get("classification") or {}).get("category") or "other"
+            topics = self.review_topics(body, route)
+            return AgentResponse(category=category, subcategory=topic, priority="high", complexity="escalation",
+                                 confidence=0, tone="neutral", intents=topics, versions=versions,
+                                 routing=RoutingAdvice(first_queue="HITL", reason=risky["reason"], requires_hitl_review=True),
+                                 supervisor=SupervisorTrace(status="NEED_HUMAN", strategy="multi_intent", intents=topics,
+                                                            validations=[verdict("policy", "Нужна обязательная проверка одной из частей")]))
+        except (ValueError, RuntimeError, OSError):
+            return None
+        if tasks is None:
+            return None
+        if not tasks:
+            topic = (route.get("classification") or {}).get("subcategory") or "other"
+            category = (route.get("classification") or {}).get("category") or "other"
+            topics = self.review_topics(body, route)
+            return AgentResponse(category=category, subcategory=topic, priority="normal", complexity="complex",
+                                 confidence=0, tone="neutral", intents=topics, versions=versions,
+                                 summary="Нужна проверка всех частей обращения",
+                                 routing=RoutingAdvice(first_queue="L2", reason="supervisor_unresolved_plan"),
+                                 usage=total_usage(self.planning_usage),
+                                 supervisor=SupervisorTrace(status="NEED_HUMAN", strategy="multi_intent",
+                                                            intents=topics, validations=[
+                                                                verdict("completeness", "Не все части обращения безопасно разрешимы")]))
+        strategy = "multi_intent" if len(tasks) > 1 else "calculator" if tasks[0].tool else "reasoning_rag"
+        def solve(task):
+            try:
+                return self._calculate(task) if task.tool else self._answer(task, body, reasoning=strategy == "reasoning_rag")
+            except (ValueError, RuntimeError, OSError, ArithmeticError, KeyError):
+                return TaskResult(validations=[verdict("grounding", "Не удалось выполнить подзадачу")])
+
+        if len(tasks) > 1:
+            with ThreadPoolExecutor(max_workers=min(3, len(tasks))) as pool:
+                results = list(pool.map(solve, tasks))
+        else:
+            results = [solve(tasks[0])]
+        validations = _aggregate(results)
+        reply = None
+        clarification = next((r.clarification for r in results if r.clarification), None)
+        if all(r.reply for r in results) and all(check.status != "fail" for check in validations):
+            text = "\n\n".join(r.reply.text for r in results)
+            sources = list(dict.fromkeys(s for r in results for s in r.reply.sources))
+            if len(text) <= 4000:
+                reply = Reply(text=text, sources=sources, grounding=1)
+            else:
+                validations = [verdict("quality", "Объединённый ответ превышает допустимую длину") if v.validator == "quality"
+                               else v for v in validations]
+        # A missing parameter cannot make another failed subtask autonomous.
+        has_hard_failure = any(not r.reply and not r.clarification for r in results)
+        status = "PASS" if reply else "CLARIFY" if clarification and not has_hard_failure else "NEED_HUMAN"
+        topics = list(dict.fromkeys(task.topic for task in tasks))
+        routed_topic = (route.get("classification") or {}).get("subcategory")
+        primary = TOPICS_BY_ID[routed_topic] if routed_topic in topics and strategy == "multi_intent" else TOPICS_BY_ID[topics[0]]
+        trace = SupervisorTrace(status=status, strategy=strategy, intents=topics,
+                                attempts=max(r.attempts for r in results), validations=validations,
+                                claims=[claim for r in results for claim in r.claims],
+                                calculations=[calc for r in results for calc in r.calculations],
+                                models=list(dict.fromkeys(model for r in results for model in r.models)),
+                                revisions=[revision for r in results for revision in r.revisions],
+                                plan=[{"topic": task.topic, "tool": "calculator" if task.tool else "rag",
+                                       "status": "PASS" if r.reply else "CLARIFY" if r.clarification else "NEED_HUMAN",
+                                       "sources": r.reply.sources if r.reply else [],
+                                       "evidence": r.evidence,
+                                       "missing_information": r.clarification}
+                                      for task, r in zip(tasks, results)])
+        return AgentResponse(category=primary.category, subcategory=primary.id, complexity="complex",
+                             priority="normal", intents=topics, confidence=1.0 if reply else 0.0, tone="neutral",
+                             language=route["safety"].get("language") or "und", summary=primary.title,
+                             reply=reply, operator_draft=draft_for_operator(reply),
+                             needs_clarification=status == "CLARIFY",
+                             clarify_question=clarification if status == "CLARIFY" else None,
+                             usage=total_usage(self.planning_usage + [u for r in results for u in r.usages]), versions=versions,
+                             supervisor=trace, routing=RoutingAdvice(
+                                 first_queue="L1" if reply else "L2", reason="supervisor_" + status.lower(),
+                                 answer_origin="public_knowledge" if reply else None, verified_plan=bool(reply)))
+
+
+def finalize(response: AgentResponse, question: str = ""):
+    """Every path, including a fast checked FAQ, ends at the decision gate."""
+    if response.supervisor is not None:
+        return response
+    status = "CLARIFY" if response.needs_clarification else "NEED_HUMAN"
+    validations = []
+    claims = []
+    if response.reply:
+        context_ok = True
+        if re.search(r"по состоянию на|тариф на дату|ставк\w* на дату", question, re.I):
+            try:
+                _, effective = metadata()
+                dates = extract_entities(question).get("dates", [])
+                context_ok = bool(dates) and all(effective <= date.fromisoformat(d) <= date.today() for d in dates)
+            except ValueError:
+                context_ok = False
+        validations = basic_checks(response.reply.text, response.reply.sources,
+                                   safe=not response.safety_flags and bool(response.routing)
+                                   and not response.routing.requires_hitl_review, context_ok=context_ok)
+        if all(check.status != "fail" for check in validations):
+            status = "PASS"
+            originals = {source: source_text(source) for source in response.reply.sources}
+            for part in re.split(r"(?<=[.!?])\s+|\n+", response.reply.text):
+                if part.strip():
+                    exact = [source for source, original in originals.items() if part.strip() in original]
+                    claims.append({"claim": part, "sources": exact or response.reply.sources})
+        else:
+            response.reply = None
+            response.confidence = 0.0
+            response.complexity = "complex"
+            response.routing = RoutingAdvice(first_queue="L2", reason="supervisor_validation_failed")
+    else:
+        validations = [
+            verdict("grounding", applicable=False), verdict("math", applicable=False),
+            verdict("completeness", "Нет готового подтверждённого ответа"),
+            verdict("context", applicable=False), verdict("quality", applicable=False),
+            verdict("policy", "Требуется сотрудник" if response.routing and response.routing.requires_hitl_review
+                    or response.safety_flags else None, applicable=False),
+        ]
+    response.supervisor = SupervisorTrace(status=status,
+        strategy="fast_rag" if status == "PASS" else "clarification" if status == "CLARIFY" else "human_review",
+        intents=response.intents, validations=validations, claims=claims, attempts=1 if validations else 0,
+        plan=[{"topic": response.subcategory, "tool": "rag", "status": status,
+               "sources": response.reply.sources if response.reply else [],
+               "evidence": describe_sources(response.reply.sources, response.subcategory)}] if response.reply else
+             [{"topic": topic, "status": status} for topic in response.intents])
+    return response

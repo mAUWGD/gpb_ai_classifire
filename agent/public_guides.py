@@ -25,6 +25,10 @@ class PublicGuide:
 
 
 PUBLIC_GUIDES = {
+    "history_export": PublicGuide("account_statement", "Просмотр истории и возможность выгрузки на демосайте", (
+        Excerpt("6.5", "- История операций:"),
+        Excerpt("8", "- Как заказать выписку по счёту?", faq=True),
+    )),
     "loan_catalog": PublicGuide("loan_rates", "Кредитные продукты банка", (
         Excerpt("4.1", "| Продукт | Сумма | Срок |", table_column="Продукт"),
     )),
@@ -89,6 +93,13 @@ _GUIDE_CONTEXT = {
 
 def guide_for(question: str, topic: str) -> str | None:
     text = normalize_topic_text(question)
+    if topic == "account_statement" and re.fullmatch(
+        r"(?:(?:здравствуйте|добрый день|подскажите|пожалуйста)[,.! ]+)*"
+        r"как (?:посмотреть|открыть|найти) (?:полную )?истори\w+ операций"
+        r"(?: по (?:карте|счету)(?: [*•]+ ?\d{4})?)?(?: за (?:прошлый |этот |последний )?(?:год|месяц|квартал))?"
+        r" и можно ли (?:выгрузить|скачать|сохранить) (?:ее )?в pdf[?.! ]*", text,
+    ):
+        return "history_export"
     if topic == "loan_rates" and information_intent(text) == "loan_catalog":
         return "loan_catalog"
     if topic == "digital_channels" and information_intent(text) == "balance_navigation":

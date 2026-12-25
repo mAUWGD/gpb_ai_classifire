@@ -1,0 +1,18 @@
+name: gpb-backend-tests
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: backend_test
+      POSTGRES_PASSWORD: backend_test
+      POSTGRES_DB: backend_test
+    ports:
+      - "127.0.0.1:${BACKEND_TEST_PORT:-55432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "backend_test", "-d", "backend_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

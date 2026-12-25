@@ -14,10 +14,14 @@ MIN_ANSWER_SIMILARITY = 0.40
 _FOLLOWUP_QUESTION = re.compile(
     r"\b(?:и|а также|заодно)\s+(?:как|где|куда|когда|сколько|можно ли|"
     r"вернит\w*|закрой\w*|оформ\w*|разблокир\w*|измен\w*|проверь\w*)\b|"
-    r"(?:^|[.!?;]\s*|,\s*)\b(?:ещ[её]|плюс|кроме того|заодно|отдельно)\b",
+    r"(?:^|[.!?;]\s*|,\s*)\b(?:ещ[её]|плюс|кроме того|заодно|отдельно)\s+"
+    r"(?!раз\b)(?:нуж\w*|хочу|прошу|можно|как|где|когда|сколько|\w+те)\b",
     re.I,
 )
-_AFTER_QUESTION = re.compile(r"\?\s*(?!(?:спасибо|благодарю)[.! ]*$)\w", re.I)
+_AFTER_QUESTION = re.compile(
+    r"\?[!.\s]*(?!(?:(?:мне |это )?(?:нужно |нужна |надо )?для (?:работы|уч[её]бы|отч[её]та|бухгалтерии)"
+    r"[.! ,]*)?(?:(?:заранее )?(?:спасибо|благодарю)[.! ]*)?$)\S", re.I,
+)
 _HANDOFF_DRAFT = "Здравствуйте! Специалист проверит детали обращения и сообщит результат в этом чате."
 _STRUCTURED_GUIDES = {"loan_catalog", "balance_navigation"}
 _PRIVATE_LOOKUP = re.compile(
@@ -47,7 +51,8 @@ def generate_answer(question: str, evidence: list[Hit]) -> Draft | None:
 def faq_evidence(question: str, hits: list[Hit], subcategory: str) -> list[Hit]:
     guide = guide_for(question, subcategory)
     after_question = _AFTER_QUESTION.search(question) and not has_only_guide_context(question, guide)
-    if outside_public_faq(question, subcategory) or after_question or _FOLLOWUP_QUESTION.search(question):
+    if (outside_public_faq(question, subcategory) or after_question
+            or (_FOLLOWUP_QUESTION.search(question) and guide != "history_export")):
         return []
     return [hit for hit in hits if hit.passage.answer_topic == subcategory
             and hit.passage.guide == guide
@@ -76,9 +81,9 @@ def check_grounded_reply(
     return answer_faq(question, faq_evidence(question, hits, subcategory), gateway)
 
 
-def eligible_public_question(question: str, topic: str | None) -> bool:
+def eligible_public_question(question: str, topic: str | None, *, first_line: bool = False) -> bool:
     text = question.casefold().replace("ё", "е")
-    return is_information_question(text) and not (
+    return (first_line or is_information_question(text)) and not (
         _PRIVATE_LOOKUP.search(text) or needs_nonpublic_information(text, topic)
     )
 

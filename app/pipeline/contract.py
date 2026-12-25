@@ -34,6 +34,32 @@ class RoutingAdvice(BaseModel):
     reason: str = Field(min_length=1, max_length=100, pattern=r"^[a-z][a-z0-9_]*$")
     requires_hitl_review: bool = False
     answer_origin: Literal["public_knowledge"] | None = None
+    verified_plan: bool = False
+
+
+class ValidationIssue(BaseModel):
+    claim: str
+    reason: str
+    recommended_action: str
+
+
+class ValidationResult(BaseModel):
+    validator: str
+    status: Literal["pass", "fail", "not_applicable"]
+    issues: list[ValidationIssue] = Field(default_factory=list)
+
+
+class SupervisorTrace(BaseModel):
+    status: Literal["PASS", "REVISE", "CLARIFY", "NEED_HUMAN"]
+    strategy: str
+    attempts: int = 0
+    intents: list[str] = Field(default_factory=list)
+    validations: list[ValidationResult] = Field(default_factory=list)
+    claims: list[dict] = Field(default_factory=list)
+    calculations: list[dict] = Field(default_factory=list)
+    models: list[str] = Field(default_factory=list)
+    revisions: list[dict] = Field(default_factory=list)
+    plan: list[dict] = Field(default_factory=list)
 
 
 class AgentResponse(BaseModel):
@@ -57,6 +83,7 @@ class AgentResponse(BaseModel):
     usage: Usage = Field(default_factory=Usage)
     versions: Versions
     routing: RoutingAdvice | None = None
+    supervisor: SupervisorTrace | None = None
 
 
 # ---------- запрос к агенту (то, что бэкенд отправляет в POST /v1/process) ----------

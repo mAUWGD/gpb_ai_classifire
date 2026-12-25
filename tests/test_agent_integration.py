@@ -185,6 +185,19 @@ def test_question_about_disabling_autopay_stays_with_an_operator(agent):
     assert decide(answer, None, None, False).branch == "l2"
 
 
+@pytest.mark.parametrize("text", [
+    "Как заказать выписку? Мне нужно для работы",
+    "Как заказать выписку по счёту? example@example.com",
+    "Нужна выписка по счёту",
+    "Приложение не открывается",
+    "Не приходит СМС-код",
+])
+def test_public_request_with_context(agent, text):
+    answer = agent.process(payload(text))
+    assert decide(answer, None, "mass", False).branch == "auto"
+    assert "example@example.com" not in answer.reply.text
+
+
 def test_one_supported_question_cannot_close_a_request_with_two_questions(agent):
     answer = agent.process(payload("Как заказать выписку по счёту? Где получить карту?"))
     assert answer.reply is None

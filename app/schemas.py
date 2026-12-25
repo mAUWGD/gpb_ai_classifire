@@ -53,6 +53,8 @@ class ClientRequestResult(BaseModel):
     ticket_id: str | None = None
     clarify_question: str | None = None
     escalation_reason: str | None = None
+    handoff_reason: str | None = None
+    sources: list[str] = Field(default_factory=list)
 
 
 class RequestStatusOut(ClientRequestResult):

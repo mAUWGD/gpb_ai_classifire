@@ -16,3 +16,5 @@ bank_support_dataset.jsonl
 /agent/synthetic_bank.py
 /db/admin/synthetic_bank_reader.sql
 /tests/test_synthetic_bank.py
+
+/.local-auth/

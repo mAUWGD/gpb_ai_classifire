@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, History, MessageCircle, Plus, Search, SendHorizontal, X } from 'lucide-react'
-import { getConversation, sendMessage, waitForReply } from '../data/supportApi.js'
+import { getConversation, sendFeedback, sendMessage, waitForReply } from '../data/supportApi.js'
 
 const historyKey = 'gpb-support-threads'
+const tariffPath = '/v1/public/card-tariffs'
 const quickQuestions = ['Как заказать выписку по счёту?', 'Где найти чат поддержки банка в приложении?', 'Как увеличить лимит на переводы?']
 const ticketStatuses = {
   open: 'Ожидает оператора',
@@ -37,6 +38,41 @@ function updateThread(setThreads, id, patch) {
   setThreads((previous) => ({ ...previous, [id]: { ...previous[id], ...patch } }))
 }
 
+function AnswerTools({ message }) {
+  const [pending, setPending] = useState(false)
+  const [rating, setRating] = useState(null)
+  const [error, setError] = useState('')
+  const selected = rating ?? message.feedback
+
+  async function rate(helpful) {
+    setPending(true)
+    setError('')
+    try {
+      await sendFeedback(message.request_id, helpful)
+      setRating(helpful)
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="chat-answer-tools">
+      {Array.from({ length: message.sources_count }, (_, index) => (
+        <a key={index} href={`/v1/requests/${encodeURIComponent(message.request_id)}/sources/${index}`}
+          target="_blank" rel="noreferrer">Источник {index + 1}</a>
+      ))}
+      <span>Ответ помог?</span>
+      <button type="button" className="chat-quick-btn" aria-pressed={selected === true}
+        disabled={pending || selected === true} onClick={() => rate(true)}>Да</button>
+      <button type="button" className="chat-quick-btn" aria-pressed={selected === false}
+        disabled={pending || selected === false} onClick={() => rate(false)}>Нет</button>
+      {error && <span role="alert">{error}</span>}
+    </div>
+  )
+}
+
 export function ChatPage({ onNavigate }) {
   const [chats, setChats] = useState(readHistory)
   const [activeId, setActiveId] = useState(() => chats[0]?.id ?? null)
@@ -66,12 +102,16 @@ export function ChatPage({ onNavigate }) {
     if (!activeId || !conversationId || busy) return
     const controller = new AbortController()
     let timer
+    let etag
 
     async function refresh() {
       try {
-        const next = await getConversation(conversationId, controller.signal)
+        const snapshot = await getConversation(conversationId, controller.signal, etag)
         if (!controller.signal.aborted && !operationsRef.current.has(activeId)) {
-          setConversations((previous) => ({ ...previous, [activeId]: next }))
+          if (snapshot) {
+            etag = snapshot.etag
+            setConversations((previous) => ({ ...previous, [activeId]: snapshot.data }))
+          }
           setThreads((previous) => {
             const thread = previous[activeId] ?? {}
             return { ...previous, [activeId]: { ...thread, readError: '', ...(thread.accepted ? { optimistic: null } : {}) } }
@@ -108,7 +148,7 @@ export function ChatPage({ onNavigate }) {
 
   async function refreshAccepted(id, serverId, signal) {
     try {
-      const next = await getConversation(serverId, signal)
+      const { data: next } = await getConversation(serverId, signal)
       if (!signal.aborted) {
         setConversations((previous) => ({ ...previous, [id]: next }))
         updateThread(setThreads, id, { optimistic: null, readError: '' })
@@ -238,7 +278,12 @@ export function ChatPage({ onNavigate }) {
               return (
                 <div key={message.id} className={`chat-msg chat-msg--${message.author === 'client' ? 'user' : 'support'}`}>
                   {message.author === 'operator' && <strong className="chat-msg__detail">Оператор</strong>}
-                  <div className="chat-msg__text">{message.text}</div>
+                  <div className="chat-msg__text">
+                    {message.author === 'agent' && message.text.endsWith(tariffPath)
+                      ? <>{message.text.slice(0, -tariffPath.length)}<a href={tariffPath} target="_blank" rel="noreferrer">по картам ↗</a></>
+                      : message.text}
+                  </div>
+                  {message.request_id && <AnswerTools message={message} />}
                   {ticket && <div className="chat-msg__detail">Тикет {ticket.ticket_id} · {ticketStatuses[ticket.status] ?? ticket.status}</div>}
                 </div>
               )

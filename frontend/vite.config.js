@@ -1,10 +1,16 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// https://vitejs.dev/config/
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   plugins: [react()],
-  server: {
-    proxy: { '/v1': 'http://127.0.0.1:8000' },
-  },
-})
+  ...(command === 'serve' && {
+    server: {
+      https: {
+        cert: readFileSync(new URL('../.local-auth/tls/localhost.crt', import.meta.url)),
+        key: readFileSync(new URL('../.local-auth/tls/localhost.key', import.meta.url)),
+      },
+      proxy: { '/v1': { target: 'http://127.0.0.1:8000', ws: true } },
+    },
+  }),
+}))

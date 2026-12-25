@@ -4,10 +4,12 @@
 
 ## 1. Быстрый старт
 
-- Запуск: `docker compose up --build`, API на `http://localhost:8000`.
+- Запуск: `python scripts/setup_local_auth.py`, затем `docker compose up --build`. Фронтенд и клиентский API доступны через `https://localhost:5173`, Swagger API на `http://localhost:8000/docs`.
 - Тестовые клиенты: `GET /v1/demo/clients` (в демо-режиме). Известные: `CLI-237683` (premium), `CLI-000001` (mass), `CLI-000002` (private).
 - Токены для разработки: оператор `dev-operator`, старший оператор `dev-lead`, демо `dev-demo`. Админ создаётся бутстрап-токеном (раздел 8).
-- Клиент идентифицируется заголовком `X-Client-Id`. В теле запроса `client_id` игнорируется.
+- Вход через `POST /v1/auth/login` с JSON `{"client_id":"CLI-237683","password":"…"}`. API выдаёт cookie `support_session` с флагами `Secure`, `HttpOnly` и `SameSite=Strict`. Сессия живёт 8 часов.
+- `GET /v1/auth/me` проверяет текущую сессию. `POST /v1/auth/logout` отзывает её на сервере.
+- API берёт идентификатор клиента из сессии. Старый `X-Client-Id` доступен только при явном включении `DEMO_TRUST_CLIENT_HEADER=1` в демо-режиме.
 
 ## 2. Главный сценарий клиента
 
@@ -64,15 +66,16 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 - `POST /v1/requests`. Тело: `channel`, `text` (1–4000 символов, пробелы по краям обрезаются), необязательно `external_thread_id`, `channel_message_id`, `attachments_meta`. Ответ `202`.
 - `POST /v1/conversations/{conversation_id}/messages`. Тело такое же. `404`, если тред чужой.
 - `GET /v1/requests/{request_id}`: статус и решение (тип `RequestStatus`).
-- `GET /v1/conversations/{conversation_id}`: `{ conversation_id, status, messages: Message[], tickets: [{ticket_id, status}] }`.
-- `POST /v1/requests/{request_id}/feedback`. Тело `{ "helpful": true, "comment": null }` (комментарий до 500 символов). Ответ `201`.
+- `GET /v1/conversations/{conversation_id}` возвращает переписку и тикеты. Сохраняйте `ETag` ответа и передавайте его в `If-None-Match` при опросе. Если состояние прежнее, API возвращает `304` без тела. Авторизация проверяется и для условного запроса.
+- Сообщение автоответа содержит `request_id`, `sources_count` и последнюю оценку `feedback`. Ссылки для клиента имеют вид `GET /v1/requests/{request_id}/sources/{index}`, индекс начинается с нуля. Сервер выдаёт только фрагмент, указанный в этом автоответе, и проверяет версию базы знаний.
+- `POST /v1/requests/{request_id}/feedback`. Тело `{ "helpful": true, "comment": null }` (комментарий до 500 символов). Ответ `201`. Повтор той же оценки не создаёт новое событие.
 - `GET /v1/demo/clients`: список тестовых клиентов, только в демо-режиме, иначе `404`.
 
 Вложения: передаются только метаданные в `attachments_meta` (до 10 штук): `filename`, `mime_type`, `size_bytes`, `source` (`email_attachment`, `web_upload`, `messenger_media`), необязательно `checksum`. Сами файлы бэкенд не принимает, содержимое агенту не передаётся. Если текст непонятен без вложения, клиент получит уточняющий вопрос или передачу специалисту.
 
 ## 5. WebSocket
 
-Адрес: `ws://<host>/v1/ws?client_id=<id>`. Браузер не умеет ставить заголовки, поэтому параметр. Без `client_id` соединение отклоняется (в проде личность задаёт шлюз).
+Адрес `wss://localhost:5173/v1/ws`. Браузер отправляет сессионную cookie при подключении. Параметр `client_id` доступен только при включённом `DEMO_TRUST_CLIENT_HEADER` в демо-режиме.
 
 Клиент отправляет:
 - `{"type":"subscribe","conversation_id":"conv_..."}`. Сервер присылает `{"type":"snapshot", conversation_id, messages, requests}` с текущим состоянием, затем события. Подписка на чужой тред даёт `error` с `not_found`.
@@ -91,9 +94,9 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 
 В Swagger UI (`/docs`) нажмите **Authorize**, вставьте токен без префикса `Bearer` и подтвердите. Swagger добавит заголовок к защищённым операциям и в сгенерированный cURL.
 
-- `GET /v1/tickets?queue=l2&status=&priority=&limit=50` → `{ items }`, сортировка по приоритету, затем по времени. Поля: `ticket_id`, `conversation_id`, `request_id`, `priority`, `status`, `category`, `subcategory`, `reason`, `summary` (маскированное), `assignee`, `sla_due_at`, `sla_breached`, `created_at`.
-- `GET /v1/tickets/{ticket_id}`: те же поля плюс `messages` (весь тред), `events` (история) и `agent_context`. Каждый элемент `agent_context` содержит `request_id`, `message_id` входящего сообщения, `entities` и `operator_draft` (`{text, sources, grounding}` или `null`). Сущности и черновики отображаются рядом с соответствующим сообщением. Отправка черновика требует явного ответа оператора.
-- `POST /v1/tickets/{ticket_id}/reply`: `{ "text": "...", "close": false }`, ответ `202`. Сообщение попадает клиенту в тред. `close: true` закрывает тикет.
+- `GET /v1/tickets?queue=l2&status=&priority=&limit=50&offset=0` → `{ items, next_offset }`, сортировка по приоритету, затем по времени. Поля: `ticket_id`, `conversation_id`, `request_id`, `priority`, `status`, `category`, `subcategory`, `reason`, `summary` (маскированное), `assignee`, `sla_due_at`, `sla_breached`, `created_at`.
+- `GET /v1/tickets/{ticket_id}`: те же поля плюс сложность исходного обращения, `messages`, `events` и `agent_context`. Чтобы читать переписку страницами, передайте `message_limit=50`. Следующую страницу более ранних сообщений запрашивайте с `before_message`, используя значение `previous_message` из ответа. Каждый элемент `agent_context` содержит `request_id`, `message_id` входящего сообщения, `entities` и `operator_draft` (`{text, sources, grounding}` или `null`). Сущности и черновики отображаются рядом с соответствующим сообщением. Отправка черновика требует явного ответа оператора.
+- `POST /v1/tickets/{ticket_id}/reply`: `{ "text": "...", "close": false }`, ответ `202`. Сообщение попадает клиенту в тред. `close: true` закрывает тикет. При сетевом повторе используйте тот же `Idempotency-Key` до 64 символов. Ключ действует в пределах тикета и оператора. Повтор возвращает исходный ответ, включая случай, когда тикет уже закрыт. Новый ответ в закрытый тикет требует сначала сменить его статус.
 - `POST /v1/tickets/{ticket_id}/status`: `{ "status": "resolved" }`.
 - `POST /v1/tickets/{ticket_id}/actions`: только старший оператор. `{ "action": "card_block", "params": {}, "confirmed": true }`. Действия: `refund`, `card_block`, `card_unblock`, `limit_change`, `product_change`, `personal_data_change`. Без `confirmed: true` будет `400`: показывайте второе подтверждение. Бэкенд ничего не исполняет, а фиксирует одобрение (`202`, `status: "recorded"`).
 
@@ -119,21 +122,29 @@ interface Message { id: string; author: "client" | "agent" | "operator"; text: s
 ## 9. Пакетный прогон (для жюри, экран не обязателен)
 
 Заголовок `X-Batch-Token`.
-- `POST /v1/batch`: multipart, поле `file` (JSONL или CSV), `202` с `job_id`. Тот же файл повторно продолжает ту же задачу.
+- `POST /v1/batch`: multipart, поле `file` (JSONL или CSV), `202` с `job_id`. Загрузка сохраняет весь пакет одной транзакцией. Повтор того же файла возвращает прежнюю задачу и может восстановить недостающие строки старого частично загруженного пакета.
 - `GET /v1/batch/{job_id}`: `status` (`running` или `done`), `total`, `done`, `failed`, `in_progress`.
-- `GET /v1/batch/{job_id}/result`: JSONL по строке на каждый `request_id`. `409`, пока задача не завершена.
+- `GET /v1/batch/{job_id}/result`: JSONL по строке на каждый `request_id`. `409`, пока задача не завершена. `handoff_reason` включает причины передачи как в L2, так и на ручную проверку. Типовые телефоны, email и реквизиты маскируются в текстовых полях выгрузки. Для сопоставления с эталоном `request_id` переносится без изменений, поэтому не используйте персональные данные в идентификаторах.
 
-## 10. Чего фронт не делает
+## Интеграции каналов
+
+Внешний адаптер сопоставляет отправителя с клиентом и передаёт запрос через `POST /v1/integrations/requests`, используя заголовок `X-Integration-Token`. Этот сервисный токен задаётся в `INTEGRATION_TOKEN`, разрешает работу с клиентскими идентификаторами и хранится только на сервере адаптера.
+
+Тело совпадает с `POST /v1/requests` и дополнительно требует `client_id`. Используйте `external_thread_id` для связи переписки и `channel_message_id` для защиты от повторной доставки. Результат читается через `GET /v1/integrations/clients/{client_id}/requests/{request_id}`. Диалог и ответы оператора доступны через `GET /v1/integrations/clients/{client_id}/conversations/{conversation_id}` с тем же токеном.
+
+`DELIVERY_WEBHOOK_URL` задаёт URL адаптера, `DELIVERY_WEBHOOK_TOKEN` его необязательный Bearer-токен, `DELIVERY_WEBHOOK_CHANNELS` список каналов через запятую. Воркер отправляет JSON с полями `channel`, `client_id`, `conversation_id`, `external_thread_id`, `message_id`, `author` и `text`. Заголовок `Idempotency-Key` остаётся неизменным при повторах. Адаптер должен дедуплицировать по этому ключу и возвращать 2xx после приёма. Шлюзы почты и мессенджеров настраиваются отдельно.
+
+## 10. Клиентский интерфейс
 
 - Не принимает решений за бэкенд (можно ли автоответ, в какую очередь).
 - Не хранит состояние обращения у себя, источник правды бэкенд.
-- Не отправляет `client_id` в теле запроса.
+- Отправляет `client_id` в теле только при входе.
 - Не вызывает агента: у фронта с ним нет контакта.
 
 ## 11. Известные ограничения
 
-- Личность клиента и операторов задаётся заглушками (заголовок, токены), SSO нет.
-- Ответы в реальные каналы не отправляются, статус доставки фиксируется в базе.
+- Для входа настроен один демопрофиль клиента. Операторский API использует Bearer-токены. SSO отсутствует.
+- Без настроенного вебхука доставка симулируется, а в аудите ставится `simulated: true`. Вебхук принимает ответы агента и оператора для настроенных каналов.
 - Сообщения одного треда обрабатываются строго по очереди: два быстрых сообщения подряд получают ответы последовательно.
 - Результаты по датасету кейса ещё не посчитаны.
 

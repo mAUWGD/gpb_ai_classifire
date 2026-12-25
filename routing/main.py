@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from typing import Any
 
 try:  # Support both ``python main.py`` and package imports.
@@ -174,6 +175,21 @@ def process_message(
     safety_text = normalized["safety_text"]
     safety = assess_safety(safety_text, toxicity_detector=toxicity_detector, p11_detector=p11_detector)
 
+    # Only an incidental contact in an otherwise safe L1 request may pass.
+    # Run every gate again on the redacted input, before any model sees it.
+    if (safety.get("block_reason") == "pii_detected"
+            and set(safety["pii_types"]) <= {"phone", "email"}
+            and not any(flag for key, flag in safety["checks"].items() if key != "pii")
+            and not normalized["attachments_meta"]):
+        redacted = redact_pii(safety_text)
+        if redacted != safety_text:
+            result = process_message({**message, "text": redacted} if isinstance(message, Mapping) else redacted,
+                                     operation_classifier=operation_classifier,
+                                     toxicity_detector=toxicity_detector, p11_detector=p11_detector)
+            if result["first_queue"] == "L1" and not result["requires_human_confirmation"]:
+                result["safety"]["pii_types"] = safety["pii_types"]
+                return result
+
     if safety["is_blocked"]:
         return _result(
             normalized,
@@ -268,6 +284,18 @@ def process_message(
             normalized, safety, resolution_type="escalated", branch="hitl",
             reason=risk, classification=classification,
         )
+
+    if not normalized["attachments_meta"] and re.fullmatch(
+        r"(?:подскажите[ ,]+)?(?:какая |какова )?(?:сейчас )?(?:процентная )?ставка[?!. ]*", safety_text, re.I,
+    ):
+        return _result(normalized, safety, resolution_type="l2", branch="clarification",
+                       reason="rate_product_missing")
+
+    if (re.search(r"приложени\w*|мобильн\w* банк", safety_text, re.I)
+            and re.search(r"переустанов\w*", safety_text, re.I)
+            and re.search(r"не (?:помог|открыва|запуска|работа)|по-прежнему|все еще|всё ещё", safety_text, re.I)):
+        return _result(normalized, safety, resolution_type="l2", branch="l2",
+                       reason="troubleshooting_exhausted", classification=classification)
 
     if information_scope == "balance_amount" and not normalized["attachments_meta"]:
         return _result(

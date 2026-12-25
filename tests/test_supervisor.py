@@ -1,0 +1,229 @@
+from dataclasses import replace
+from datetime import date
+
+import pytest
+
+from agent.app import app, process
+from agent.calculation_plan import plan_calculation
+from agent.calculator import call_tool, ParameterError
+from agent.deepseek import ComposedAnswer
+from agent.evidence import EvidenceGate, hybrid_search
+from agent.retrieval import Passage
+from agent.supervisor import Supervisor, Task
+from agent.validators import validate_math
+from app.pipeline.contract import AgentRequest, Usage
+from app.pipeline.policy import decide
+
+
+def request(text, **kwargs):
+    return AgentRequest(request_id="r", conversation_id="c", trace_id="r", idempotency_key="r",
+                        channel="web_chat", text=text, **kwargs)
+
+
+@pytest.mark.parametrize("name,parameters,expected", [
+    ("calculate_deposit_income", dict(principal="100000", annual_rate="12", start="2024-12-01",
+                                      end="2025-02-01", payout="at_end"), {"income": "2035.57"}),
+    ("calculate_capitalization", dict(principal="100000", annual_rate="12", start="2026-01-01",
+                                      end="2026-03-01"), {"income": "1949.11"}),
+    ("calculate_savings_income", dict(principal="100000", annual_rate="12", start="2026-01-01",
+                                      end="2026-02-01", cashflows=[{"date": "2026-01-16", "amount": "50000"}]),
+     {"income": "1282.19"}),
+    ("calculate_loan_payment", dict(principal="500000", annual_rate="15", months="36", payment_type="annuity"),
+     {"payment": "17332.66"}),
+    ("calculate_transfer_fee", dict(amount="1000", rate="0.3", minimum_fee="30"), {"fee": "30.00"}),
+    ("calculate_cashback", dict(amount="10000", rate="3", monthly_cap="5000", already_earned="4900", eligible=True),
+     {"cashback": "100.00"}),
+])
+def test_six_financial_tools(name, parameters, expected):
+    from agent.calculation_plan import CalculationPlan
+
+    sources = {key: ["client_input"] for key in parameters}
+    calculation = call_tool(name, parameters, sources)
+    assert all(calculation.result[key] == value for key, value in expected.items())
+    plan = CalculationPlan(name, parameters, sources, ())
+    assert validate_math(plan, calculation).status == "pass"
+    incorrect = replace(calculation, result={**calculation.result, next(iter(expected)): "99999.99"})
+    assert validate_math(plan, incorrect).status == "fail"
+
+
+def test_parameter_gate_rejects_missing_sources_and_invalid_values():
+    params = dict(amount="100", rate="0.3")
+    with pytest.raises(ParameterError):
+        call_tool("calculate_transfer_fee", params, {"amount": ["client_input"]})
+    params["rate"] = "NaN"
+    with pytest.raises(ParameterError):
+        call_tool("calculate_transfer_fee", params, {key: ["client_input"] for key in params})
+
+
+def test_zero_rate_and_dated_withdrawal():
+    loan = dict(principal="120000", annual_rate="0", months="12", payment_type="annuity")
+    assert call_tool("calculate_loan_payment", loan, {k: ["client_input"] for k in loan}).result["payment"] == "10000.00"
+    savings = dict(principal="100000", annual_rate="12", start="2026-01-01", end="2026-02-01",
+                   cashflows=[{"date": "2026-01-16", "amount": "-50000"}])
+    assert call_tool("calculate_savings_income", savings, {k: ["client_input"] for k in savings}).result["income"] == "756.16"
+
+
+@pytest.fixture
+def local(monkeypatch):
+    monkeypatch.setattr(app.state, "deepseek", None, raising=False)
+    monkeypatch.setattr(app.state, "routing", None, raising=False)
+    return lambda text, **kw: process(request(text, **kw), "r")
+
+
+def test_calculation_and_independent_faqs_use_normal_entrypoint(local):
+    q = "Рассчитайте доход по вкладу 100 000 ₽ под 12% годовых с 01.01.2026 по 01.07.2026 без капитализации"
+    response = local(q)
+    assert response.supervisor.status == "PASS"
+    assert response.supervisor.calculations[0]["result"]["income"] == "5950.68"
+    assert decide(response, None, "mass", False).branch == "auto"
+    response = local("Как заказать выписку по счёту? Что такое льготный период по кредитной карте?")
+    assert response.supervisor.status == "PASS" and len(response.intents) == 2
+    assert "выписк" in response.reply.text and "льготный период" in response.reply.text
+    assert decide(response, None, "mass", False).branch == "auto"
+
+
+def test_missing_parameters_and_calculation_followup(local):
+    original = "Рассчитайте доход вклада 100 000 ₽"
+    first = local(original)
+    assert first.supervisor.status == "CLARIFY"
+    assert decide(first, None, "mass", False).branch == "clarify"
+    second = local("12% годовых с 01.01.2026 по 01.07.2026 без капитализации",
+                   is_clarification_reply=True, history=[
+                       {"author": "client", "text": original},
+                       {"author": "agent", "text": first.clarify_question},
+                   ])
+    assert second.reply and second.supervisor.status == "PASS"
+    assert decide(second, None, "mass", True).branch == "auto"
+
+
+def test_risk_overrides_read_only_calculation(local):
+    response = local("Рассчитайте доход по вкладу 100 000 ₽. С карты списали деньги, операцию не совершал.")
+    assert not response.reply
+    assert decide(response, None, "mass", False).branch in {"l2", "escalated"}
+    assert response.routing.requires_hitl_review
+
+
+def test_context_dependent_clause_does_not_create_spurious_critical_route(local):
+    response = local("Не могу найти в приложении график платежей по кредиту. Можете прислать, когда у меня следующий платёж и сколько я уже выплатил?")
+    assert decide(response, None, "mass", False).branch == "l2"
+    assert not response.routing.requires_hitl_review
+
+
+def test_handoff_includes_independent_topics(local):
+    response = local("Верните комиссию и объясните, почему не пришёл кешбэк.")
+    assert decide(response, None, "mass", False).branch in {"l2", "escalated"}
+    assert len(response.intents) >= 2
+
+
+def test_tariff_from_structured_rows():
+    plan = plan_calculation("Сколько комиссия за перевод 1000 ₽ по реквизитам в другой банк?", "transfer_fees")
+    assert plan.execute().result["fee"] == "30.00"
+    assert plan.references and plan.sources["rate"] == list(plan.references)
+
+
+def test_hybrid_rag_and_document_gate():
+    evidence = hybrid_search().search("Какие тарифы на переводы по реквизитам?", "transfer_fees")
+    assert evidence and EvidenceGate.check(evidence, "transfer_fees", as_of=date(2026, 12, 25)) is None
+    assert EvidenceGate.check(evidence, "transfer_fees", as_of=date(2025, 1, 1))
+    missing = replace(evidence[0], passage=Passage("5.2", "source/knowledge_base.md#L999999", "", ""))
+    assert EvidenceGate.check([missing], "transfer_fees", as_of=date(2026, 12, 25))
+
+
+def test_evidence_gate_rejects_conflicting_tariffs(monkeypatch):
+    evidence = hybrid_search().search("Какие тарифы на переводы по реквизитам?", "transfer_fees")
+    first = replace(evidence[0], passage=Passage("5.2", "first", "", ""))
+    second = replace(first, passage=Passage("5.2", "second", "", ""))
+    def conflicting(source):
+        return "| Тип | Комиссия |\n| --- | --- |\n| СБП | " + ("0%" if source == "first" else "1%") + " |"
+    monkeypatch.setattr("agent.evidence.source_text", conflicting)
+    assert EvidenceGate.check([first, second], "transfer_fees", as_of=date(2026, 12, 25)) == "Противоречащие строки тарифа"
+
+
+def test_reasoning_gateway_and_revision_feedback(monkeypatch):
+    import httpx
+    import json
+    from agent.deepseek import DeepSeekGateway
+    monkeypatch.setenv("DEEPSEEK_REASONING_MODEL", "reasoning-model")
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload["model"] == "reasoning-model" and payload["thinking"]["type"] == "enabled"
+        assert "review_feedback" in json.loads(payload["messages"][1]["content"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"answer":"Справка","passage_ids":[0]}'},
+                                                      "finish_reason": "stop"}]})
+    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handler))
+    try:
+        answer, _ = gateway.compose("Вопрос", ["Справка"], reasoning=True, feedback="Уточните условие")
+        assert answer.text == "Справка"
+    finally:
+        gateway.close()
+
+
+def test_supervisor_corrects_rejected_draft_and_rechecks(monkeypatch):
+    passage = Passage("5.2", "source/knowledge_base.md#L330", "Лимит на один перевод — 600 000 ₽", "")
+    # Use actual source text so numeric verification uses the original file.
+    from agent.evidence import line_source
+    ref, text = line_source("| Лимит на один перевод |")
+    passage = replace(passage, source=ref, text=text)
+    calls = []
+
+    class Gateway:
+        model = "fast"
+        reasoning_model = "reasoning"
+
+        def compose(self, question, passages, *, reasoning, feedback, **kwargs):
+            calls.append((reasoning, feedback))
+            return ComposedAnswer("Лимит на один перевод — 600 000 ₽.", (0,)), Usage(tokens_in=10)
+
+        def audit(self, question, answer, passages, **kwargs):
+            checks = {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}
+            if len(calls) == 1:
+                checks["quality"] = [{"claim": answer, "reason": "Уточнить вид перевода",
+                                      "recommended_action": "regenerate"}]
+            return {"claims": [{"text": answer, "passage_ids": [0]}], "checks": checks}, Usage(tokens_in=8)
+
+    supervisor = Supervisor(Gateway(), None, revision_limit=2)
+    monkeypatch.setattr(supervisor, "_retrieve", lambda task, expanded: [passage])
+    task = Task("Какой лимит одного перевода по СБП?", "transfer_security_limits")
+    result = supervisor._answer(task, request(task.text), reasoning=False)
+    assert result.reply and result.attempts == 2 and len(result.revisions) == 1
+    assert calls[0] == (False, None) and calls[1][0] and "Уточнить" in calls[1][1]
+    assert all(v.status != "fail" for v in result.validations)
+
+
+def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
+    import json
+    import httpx
+    from agent.deepseek import DeepSeekGateway
+    from fastapi.testclient import TestClient
+
+    q = "В каких случаях взимается комиссия за обслуживание дебетовой карты?"
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        payload = json.loads(body["messages"][1]["content"])
+        calls.append(body["thinking"]["type"])
+        if payload.get("routing_reason") == "plan_intents":
+            result = {"parts": [q]}
+        elif "answer" in payload:
+            answer = payload["answer"]
+            result = {"claims": [{"text": answer, "passage_ids": [0]}],
+                      "checks": {name: [] for name in ("grounding", "completeness", "context", "quality", "policy")}}
+        else:
+            passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
+            result = {"answer": "По карте «Стандарт» обслуживание стоит 99 ₽ в месяц, бесплатно при остатке от 30 000 ₽ или тратах от 10 000 ₽. "
+                                "По карте «Премиум» — 590 ₽ в месяц, бесплатно при остатке от 1 000 000 ₽.",
+                      "passage_ids": [passage["id"]]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result, ensure_ascii=False)},
+                                                      "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 10}})
+
+    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    with TestClient(app) as service:
+        response = service.post("/v1/process", json=request(q).model_dump()).raise_for_status().json()
+    from app.pipeline.contract import AgentResponse
+    answer = AgentResponse.model_validate(response)
+    assert answer.supervisor.status == "PASS" and answer.supervisor.strategy == "reasoning_rag"
+    assert "99 ₽" in answer.reply.text
+    assert "enabled" in calls and len(calls) == 3
+    assert decide(answer, None, "mass", False).branch == "auto"

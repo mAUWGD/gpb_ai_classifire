@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from . import operator_service as svc
+from .api import get_idem_key
 from .auth import Operator, require_roles
 from .db import get_session
 from .schemas import ActionIn, ReplyIn, StatusIn
@@ -18,25 +19,29 @@ def list_tickets(
     status: str | None = Query(default=None, max_length=30),
     priority: str | None = Query(default=None, max_length=20),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     _op: Operator = Depends(require_roles(*OPERATOR)),
     db: Session = Depends(get_session),
 ):
-    return {"items": svc.list_tickets(db, queue, status, priority, limit)}
+    return svc.list_tickets(db, queue, status, priority, limit, offset)
 
 
 @router.get("/tickets/{ticket_id}")
-def get_ticket(ticket_id: str, _op: Operator = Depends(require_roles(*OPERATOR)), db: Session = Depends(get_session)):
-    return svc.ticket_detail(db, ticket_id)
+def get_ticket(ticket_id: str, message_limit: int | None = Query(default=None, ge=1, le=200),
+               before_message: str | None = Query(default=None, max_length=40),
+               _op: Operator = Depends(require_roles(*OPERATOR)), db: Session = Depends(get_session)):
+    return svc.ticket_detail(db, ticket_id, message_limit, before_message)
 
 
 @router.post("/tickets/{ticket_id}/reply", status_code=202)
 def reply_ticket(
     ticket_id: str,
     body: ReplyIn,
+    idem_key: str | None = Depends(get_idem_key),
     op: Operator = Depends(require_roles(*OPERATOR)),
     db: Session = Depends(get_session),
 ):
-    return svc.reply(db, op, ticket_id, body.text, body.close)
+    return svc.reply(db, op, ticket_id, body.text, body.close, idem_key)
 
 
 @router.post("/tickets/{ticket_id}/actions", status_code=202)

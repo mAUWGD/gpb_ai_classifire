@@ -67,6 +67,11 @@
           ],
           "default": null,
           "title": "Answer Origin"
+        },
+        "verified_plan": {
+          "default": false,
+          "title": "Verified Plan",
+          "type": "boolean"
         }
       },
       "required": [
@@ -74,6 +79,84 @@
         "reason"
       ],
       "title": "RoutingAdvice",
+      "type": "object"
+    },
+    "SupervisorTrace": {
+      "properties": {
+        "status": {
+          "enum": [
+            "PASS",
+            "REVISE",
+            "CLARIFY",
+            "NEED_HUMAN"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "strategy": {
+          "title": "Strategy",
+          "type": "string"
+        },
+        "attempts": {
+          "default": 0,
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "intents": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Intents",
+          "type": "array"
+        },
+        "validations": {
+          "items": {
+            "$ref": "#/$defs/ValidationResult"
+          },
+          "title": "Validations",
+          "type": "array"
+        },
+        "claims": {
+          "items": {
+            "type": "object"
+          },
+          "title": "Claims",
+          "type": "array"
+        },
+        "calculations": {
+          "items": {
+            "type": "object"
+          },
+          "title": "Calculations",
+          "type": "array"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Models",
+          "type": "array"
+        },
+        "revisions": {
+          "items": {
+            "type": "object"
+          },
+          "title": "Revisions",
+          "type": "array"
+        },
+        "plan": {
+          "items": {
+            "type": "object"
+          },
+          "title": "Plan",
+          "type": "array"
+        }
+      },
+      "required": [
+        "status",
+        "strategy"
+      ],
+      "title": "SupervisorTrace",
       "type": "object"
     },
     "Usage": {
@@ -98,6 +181,59 @@
         }
       },
       "title": "Usage",
+      "type": "object"
+    },
+    "ValidationIssue": {
+      "properties": {
+        "claim": {
+          "title": "Claim",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "recommended_action": {
+          "title": "Recommended Action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim",
+        "reason",
+        "recommended_action"
+      ],
+      "title": "ValidationIssue",
+      "type": "object"
+    },
+    "ValidationResult": {
+      "properties": {
+        "validator": {
+          "title": "Validator",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "pass",
+            "fail",
+            "not_applicable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/ValidationIssue"
+          },
+          "title": "Issues",
+          "type": "array"
+        }
+      },
+      "required": [
+        "validator",
+        "status"
+      ],
+      "title": "ValidationResult",
       "type": "object"
     },
     "Versions": {
@@ -248,6 +384,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/RoutingAdvice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "supervisor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SupervisorTrace"
         },
         {
           "type": "null"

@@ -1,12 +1,15 @@
 """Classify a customer's answer to an agent's clarification using the full conversation."""
 
+import re
+
 from agent.deepseek import DeepSeekGateway, FollowupClassification
 from agent.entities import extract_entities
 from agent.generation import answer_from_public_knowledge, draft_for_operator, eligible_public_question
 from agent.retrieval import load_knowledge_index
-from app.pipeline.contract import AgentRequest, AgentResponse, RoutingAdvice, Usage, Versions
+from app.pipeline.contract import AgentRequest, AgentResponse, Reply, RoutingAdvice, Usage, Versions
+from app.pipeline.public_terms import RATE_CLARIFICATION
 from routing.clean import clean_text
-from routing.knowledge_taxonomy import TOPICS_BY_ID
+from routing.knowledge_taxonomy import KNOWLEDGE_PATH, TOPICS_BY_ID
 from routing.main import assess_safety
 from routing.routing_policy import (
     KNOWLEDGE_RISKS, depends_on_attachment, is_complaint_guidance,
@@ -36,6 +39,33 @@ def _mandatory_review(text: str, classification: FollowupClassification | None) 
     return None
 
 
+def _named_deposit(body: AgentRequest, text: str) -> Reply | None:
+    if (not body.history or body.history[-1].author != "agent" or body.history[-1].text != RATE_CLARIFICATION
+            or body.attachments_meta or (body.client and body.client.segment == "private")):
+        return None
+    name = re.fullmatch(r"(?:(?:по )?(?:вклад[уеа]?|депозит[уеа]?) )?[«\"]?([а-яё -]+)[»\"]?[.!?]*", text, re.I)
+    if not name:
+        return None
+    lines = KNOWLEDGE_PATH.read_text(encoding="utf-8").splitlines()
+    header = "| Вклад | Срок | Ставка, годовых | Пополнение | Снятие |"
+    if header not in lines:
+        return None
+    start = lines.index(header)
+    for i in range(start + 2, len(lines)):
+        if not lines[i].startswith("|"):
+            break
+        cells = [part.strip() for part in lines[i].strip("|").split("|")]
+        if len(cells) != 5 or cells[0].strip("«»").casefold() != name[1].strip().casefold():
+            continue
+        note = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("Точная ставка зависит")), None)
+        if note is None:
+            return None
+        return Reply(text=f"Вклад {cells[0]} на срок {cells[1]} — {cells[2]} годовых. {lines[note]}",
+                     sources=[f"source/knowledge_base.md#L{start+1}-L{i+1}", f"source/knowledge_base.md#L{note+1}"],
+                     grounding=1)
+    return None
+
+
 def process_followup(body: AgentRequest, gateway: DeepSeekGateway | None, versions: Versions) -> AgentResponse:
     text = clean_text(body.text, collapse_repeats=False)
     safety = assess_safety(text)
@@ -47,6 +77,10 @@ def process_followup(body: AgentRequest, gateway: DeepSeekGateway | None, versio
 
     if safety["is_blocked"]:
         queue, reason = "HITL", safety["block_reason"] or "safety_check_failed"
+    elif not _mandatory_review(text, None) and (reply := _named_deposit(body, text)):
+        classification = FollowupClassification("deposit_rates", "other", "L1", text, None)
+        queue, reason = "L1", "deposit_product_terms"
+        versions = versions.model_copy(update={"model": "local", "prompt": "deposit-table-v1"})
     else:
         if gateway is not None:
             classification, usage = gateway.classify_followup(body)
