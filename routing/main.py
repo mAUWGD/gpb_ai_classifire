@@ -10,7 +10,8 @@ try:  # Support both ``python main.py`` and package imports.
     from .operation_classifier import predict_operation
     from .case_workflow import build_l2_workflow
     from .first_line import first_line_task
-    from .knowledge_taxonomy import classify_knowledge
+    from .knowledge_taxonomy import TOPICS, classify_knowledge, normalize_topic_text, safety_topic_evidence
+    from .information_intent import information_intent
     from .routing_policy import (
         KNOWLEDGE_RISKS, depends_on_attachment, is_banking_information_question, is_complaint_guidance,
         is_direct_financial_command, is_fraud_prevention_question, is_topic_operation, is_unspecified_failure, text_risk,
@@ -21,7 +22,8 @@ except ImportError:  # pragma: no cover - used by direct script execution
     from operation_classifier import predict_operation
     from case_workflow import build_l2_workflow
     from first_line import first_line_task
-    from knowledge_taxonomy import classify_knowledge
+    from knowledge_taxonomy import TOPICS, classify_knowledge, normalize_topic_text, safety_topic_evidence
+    from information_intent import information_intent
     from routing_policy import (
         KNOWLEDGE_RISKS, depends_on_attachment, is_banking_information_question, is_complaint_guidance,
         is_direct_financial_command, is_fraud_prevention_question, is_topic_operation, is_unspecified_failure, text_risk,
@@ -183,7 +185,7 @@ def process_message(
 
     try:
         knowledge = classify_knowledge(safety_text)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         return _result(
             normalized, safety, resolution_type="escalated", branch="hitl",
             reason="knowledge_classification_failed",
@@ -212,16 +214,27 @@ def process_message(
             normalized, safety, resolution_type="escalated", branch="hitl",
             reason="operation_classification_failed", classification=classification,
         )
-    direct_command = is_direct_financial_command(safety_text) or is_topic_operation(safety_text, topic)
+    workflow_categories = {"card_lifecycle", "cashback_rewards", "transfer_tracking_returns", "support_cases"}
+    workflow_topics = {"debit_card_fees", "transfer_fees", "mobile_alerts"}
+    safety_topics = safety_topic_evidence(safety_text, {
+        candidate.id for candidate in TOPICS
+        if candidate.id in KNOWLEDGE_RISKS or candidate.category in workflow_categories
+        or candidate.id in workflow_topics or is_topic_operation(safety_text, candidate.id)
+    })
+    direct_command = (is_direct_financial_command(safety_text) or is_topic_operation(safety_text, topic)
+                      or any(is_topic_operation(safety_text, candidate.id) for candidate in safety_topics))
     operation_intent = "execute" if direct_command else intent.label
-    information_scope = knowledge.get("information_intent") if knowledge else None
+    information_scope = information_intent(normalize_topic_text(safety_text))
     if operation_intent == "uncertain" and information_scope:
         # A matched scope describes the whole question. Explicit commands and risk signals still take priority.
         operation_intent = "procedure" if information_scope == "balance_navigation" else "other"
     classification["operation_intent"] = operation_intent
     classification["operation_model_intent"] = intent.label
     classification["operation_intent_score"] = intent.confidence
-    topic_risk = KNOWLEDGE_RISKS.get(topic)
+    topic_risk = next((KNOWLEDGE_RISKS[candidate.id] for candidate in safety_topics
+                       if candidate.id in KNOWLEDGE_RISKS), None)
+    if topic_risk is None and operation_intent == "other":
+        topic_risk = KNOWLEDGE_RISKS.get(topic)
     if topic_risk == "suspected_fraud" and is_fraud_prevention_question(safety_text):
         topic_risk = None
     risk = text_risk(safety_text) or topic_risk
@@ -230,9 +243,15 @@ def process_message(
     if operation_intent == "uncertain":
         risk = risk or "operation_intent_uncertain"
 
-    complaint_guidance = topic == "service_complaint" and is_complaint_guidance(safety_text)
+    service_complaint = topic == "service_complaint" or any(candidate.id == "service_complaint" for candidate in safety_topics)
+    complaint_guidance = service_complaint and is_complaint_guidance(safety_text)
     if not risk and not normalized["attachments_meta"] and not complaint_guidance:
         work_items = build_l2_workflow(safety_text, classification["category"], topic, operation_intent)
+        if work_items is None:
+            for candidate in safety_topics:
+                work_items = build_l2_workflow(safety_text, candidate.category, candidate.id, operation_intent)
+                if work_items:
+                    break
         if work_items:
             return _result(
                 normalized, safety, resolution_type="l2", branch="l2_then_hitl",
@@ -242,7 +261,7 @@ def process_message(
 
     if operation_intent == "execute":
         risk = risk or "financial_or_irreversible_action"
-    if topic == "service_complaint" and not complaint_guidance:
+    if service_complaint and not complaint_guidance:
         risk = risk or "complaint_requires_review"
     if risk:
         return _result(
@@ -254,6 +273,14 @@ def process_message(
         return _result(
             normalized, safety, resolution_type="l2", branch="clarification",
             reason="account_balance_unavailable", classification=classification,
+        )
+
+    if information_scope in {"loan_catalog", "balance_navigation"} and not normalized["attachments_meta"]:
+        scope_topic = "loan_rates" if information_scope == "loan_catalog" else "digital_channels"
+        return _result(
+            normalized, safety, resolution_type="l2", branch="l1",
+            reason="standard_first_line_service", classification=classification,
+            work_items=[first_line_task(safety_text, scope_topic)],
         )
 
     if topic is None:

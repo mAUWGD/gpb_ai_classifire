@@ -12,13 +12,13 @@ try:
     from .information_intent import information_intent
     from .knowledge_catalog import CATALOG, DOMAINS
     from .knowledge_matcher import match_topic
-    from .routing_policy import has_hardship_context, is_fraud_prevention_question, is_unspecified_failure
+    from .routing_policy import is_unspecified_failure
 except ImportError:
     from clean import clean_text
     from information_intent import information_intent
     from knowledge_catalog import CATALOG, DOMAINS
     from knowledge_matcher import match_topic
-    from routing_policy import has_hardship_context, is_fraud_prevention_question, is_unspecified_failure
+    from routing_policy import is_unspecified_failure
 
 
 KNOWLEDGE_PATH = Path(__file__).resolve().parent.parent / "source" / "knowledge_base.md"
@@ -48,7 +48,6 @@ TOPICS_BY_ID = {topic.id: topic for topic in TOPICS}
 KNOWLEDGE_CATEGORIES = frozenset(category for _, category, _, _ in CATALOG)
 KNOWLEDGE_SUBCATEGORIES = frozenset(TOPICS_BY_ID)
 _MATCH_ORDER = sorted(TOPICS, key=lambda topic: (topic.priority, len(topic.patterns)), reverse=True)
-_BROAD_RULES = {"cash_loan", "loan_rates", "deposit_rates", "digital_channels", "support_channels"}
 
 
 @lru_cache(maxsize=1)
@@ -78,34 +77,24 @@ def normalize_topic_text(text: str) -> str:
     return clean_text(text, collapse_repeats=False).casefold().replace("ё", "е")
 
 
+def safety_topic_evidence(text: str, eligible: set[str]) -> tuple[Topic, ...]:
+    """Find documented evidence for safety and human-review rules only."""
+    text = normalize_topic_text(text)
+    return tuple(topic for topic in _MATCH_ORDER if topic.id in eligible
+                 and all(pattern.search(text) for pattern in topic.patterns))
+
+
 def classify_knowledge(text: str) -> dict | None:
-    """Use specific rules, then compare paraphrases of the documented topics."""
+    """Select category and subcategory using the semantic example index."""
     text = normalize_topic_text(text)
     if is_unspecified_failure(text):
         return None
     scope = information_intent(text)
-    if scope:
-        rule = TOPICS_BY_ID["loan_rates" if scope == "loan_catalog" else "digital_channels"]
-    else:
-        rule = next((topic for topic in _MATCH_ORDER if all(p.search(text) for p in topic.patterns)), None)
-    if has_hardship_context(text) and (rule is None or rule.domain == "loans" and rule.id != "credit_holidays"):
-        rule = TOPICS_BY_ID["loan_restructuring"]
-    if rule and rule.id == "social_engineering" and is_fraud_prevention_question(text):
-        rule = TOPICS_BY_ID["transfer_safety"] if "перевод" in text else TOPICS_BY_ID["credentials_safety"]
-    topic = rule
-    method = "catalog_rule"
-    if rule is None or (not scope and rule.id in _BROAD_RULES):
-        match = match_topic(text)
-        if match:
-            topic_id, score, margin = match
-            candidate = TOPICS_BY_ID[topic_id]
-            if rule is None or (candidate != rule and score >= 0.54 and margin >= 0.04
-                                and (candidate.domain == rule.domain or rule.id in {"digital_channels", "support_channels"})):
-                topic = candidate
-                method = "example_similarity"
-
-    if topic is None:
+    match = match_topic(text)
+    if match is None:
         return None
+    topic_id, score, margin = match
+    topic = TOPICS_BY_ID[topic_id]
     sections = source_sections()
     return {
         "domain": topic.domain,
@@ -115,7 +104,9 @@ def classify_knowledge(text: str) -> dict | None:
         "subcategory": topic.id,
         "subcategory_title": topic.title,
         "sources": [sections[section].copy() for section in topic.sections],
-        "match_method": method,
+        "match_method": "semantic_similarity",
+        "match_score": score,
+        "match_margin": margin,
         **({"information_intent": scope} if scope else {}),
     }
 

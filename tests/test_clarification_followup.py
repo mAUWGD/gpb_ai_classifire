@@ -66,10 +66,10 @@ def test_short_reply_is_classified_by_model_then_answered_and_verified(monkeypat
         assert data["resolved_question"] == CLASSIFICATION["resolved_question"]
         if "answer" in data:
             assert len(data["passages"]) == 1
-            assert "Выписки и справки" in data["passages"][0]["text"]
+            assert "Для запроса выписки или справки" in data["passages"][0]["text"]
             return completion({"fully_supported": True})
-        evidence = next(passage for passage in data["passages"] if "выберите период и формат" in passage["text"])
-        return completion({"answer": "В приложении выберите «Счета» → «Выписки и справки», затем период и формат.",
+        evidence = next(passage for passage in data["passages"] if "Для запроса выписки или справки" in passage["text"])
+        return completion({"answer": "На сайте выписку скачать нельзя. Откройте «Главная» → «Чат поддержки» и направьте запрос.",
                            "passage_ids": [evidence["id"]]})
 
     result = process_followup(monkeypatch, "По счёту", handler)

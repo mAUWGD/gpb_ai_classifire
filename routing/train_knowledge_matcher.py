@@ -32,7 +32,9 @@ def train():
     ])
     lexical = vectorizer.fit_transform(texts)
     encoder = local_encoder()
-    dense = encode(encoder, texts) if encoder is not None else None
+    if encoder is None:
+        raise RuntimeError("Semantic encoder is required to build the knowledge index")
+    dense = encode(encoder, texts)
     INDEX_PATH.parent.mkdir(exist_ok=True)
     joblib.dump({"topics": topics, "topic_indices": topic_indices, "vectorizer": vectorizer,
                  "lexical": lexical, "dense": dense}, INDEX_PATH, compress=3)

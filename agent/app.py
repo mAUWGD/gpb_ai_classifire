@@ -21,7 +21,7 @@ from routing.main import process_message
 from routing.runtime import load_routing_models
 
 
-VERSIONS = Versions(model="local-routing-v9", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
+VERSIONS = Versions(model="semantic-routing-v10", prompt="extractive-rag-stub-v5", taxonomy="knowledge-base-89")
 _CONTEXT_QUESTION = re.compile(
     r"(?:а\s+)?(?:где (?:именно|это (?:найти|посмотреть)|е[её] (?:найти|скачать)|его (?:найти|посмотреть))|"
     r"в каком разделе(?: приложения)?|как (?:это сделать|е[её] скачать|его посмотреть))[?.! ]*",
@@ -67,7 +67,7 @@ def _reply_for(
         if evidence and (not can_search_public or evidence[0].passage.guide is not None):
             faq_gateway = gateway if l1 and can_use_model else None
             reply, usage = answer_faq(question, evidence, faq_gateway, context=context)
-            return topic, reply, usage, False
+            return topic, reply, usage, bool(reply and l1 and not result["requires_human_confirmation"])
 
     if gateway is not None and can_search_public:
         sections = TOPICS_BY_ID[classified_topic].sections if classified_topic in TOPICS_BY_ID else None
@@ -166,9 +166,6 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
             faq_topic, grounded, usage, public_knowledge = _reply_for(result, gateway, body)
         if public_knowledge:
             queue, reason = "L1", "public_knowledge_answer"
-        if faq_topic and grounded is not None and queue == "L1":
-            topic = TOPICS_BY_ID[faq_topic]
-            category, subcategory, summary = topic.category, topic.id, topic.title
     reply = grounded if queue == "L1" and not result["requires_human_confirmation"] else None
     if (reply is None and gateway is not None and result.get("needs_clarification")
             and queue == "L2" and not body.attachments_meta and not result["requires_human_confirmation"]

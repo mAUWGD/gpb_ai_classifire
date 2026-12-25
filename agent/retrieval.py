@@ -23,11 +23,11 @@ FAQ_TOPICS = {
     "не приходит код из sms. как войти": "sms_login_code",
 }
 PUBLIC_PARAGRAPHS = {
-    ("6.1", "Дистанционное банковское обслуживание включает"): (
-        "digital_channels", "Интернет-банк и мобильное приложение банка. Какие сервисы ДБО доступны онлайн?",
+    ("6.1", "Демонстрационный сайт открывается"): (
+        "digital_channels", "Демосайт в браузере, навигация, главная, платежи, каталог. Какие сервисы доступны онлайн?",
     ),
     ("6.8", "Чат поддержки доступен"): (
-        "support_channels", "Где найти чат поддержки банка и как связаться с поддержкой в приложении?",
+        "support_channels", "Где найти чат поддержки на демосайте и как связаться с поддержкой?",
     ),
 }
 # These sections contain customer-facing documentation. Internal operating
@@ -59,9 +59,9 @@ _ANSWER_CONCEPTS = {
     "account_statement": (r"\bсчет\w*\b", r"выписк|истори\w*\s+(?:операц|движен)"),
     "credit_card_grace_period": (r"кредитк|кредитн\w+\s+карт", r"льготн\w+\s+период|грейс|беспроцент|без (?:начисления |уплаты )?процент"),
     "virtual_card": (r"виртуальн\w+\s+карт|цифров\w+\s+карт|карт\w*\s+без пластик", r"отлича|разниц|платить|оплат|покупк|носител|без пластик|для чего"),
-    "digital_channels": (r"\bдбо\b|приложени|личн\w+\s+кабинет|интернет[ -]банк|онлайн|удаленно|без визита", r"какие\s+(?:сервис|услуг|функци)|что (?:можно|доступно)|какие\s+операц|возможност"),
+    "digital_channels": (r"\bдбо\b|приложени|личн\w+\s+кабинет|интернет[ -]банк|сайт|браузер|онлайн|удаленно|без визита", r"какие\s+(?:сервис|услуг|функци)|что (?:можно|доступно)|какие\s+операц|возможност"),
     "support_channels": (r"поддержк|консультант|служб\w+\s+помощ|сотрудник\w*\s+банк", r"чат|куда\s+напис|где\s+напис|как\s+связаться|как\s+написать"),
-    "app_launch_failure": (r"приложени|мобильн\w+\s+банк", r"не запуска|перестал\w*\s+запуска|вылета|белый экран|сразу закрыва"),
+    "app_launch_failure": (r"приложени|мобильн\w+\s+банк|сайт|страниц\w*", r"не запуска|не открыва|перестал\w*\s+запуска|вылета|завис|белый экран|сразу закрыва"),
     "sms_login_code": (r"\b(?:sms|смс)\b|код\w*\s+(?:для\s+)?вход", r"не (?:приход|пришел|поступ|получ)|нет кода",
                        r"\bвход|войти|интернет[ -]банк|авторизац"),
     "login_error_outage": (r"техническ\w+\s+(?:работ|ошибк)|техработ|повторите позже", r"вход|войти|авторизац"),
@@ -165,16 +165,13 @@ def _login_outage_guide(lines: dict[tuple[str, str], int]) -> Passage | None:
         if section == "6.4" and line.startswith("| Ошибка входа «технические работы» |"):
             help_step = next(((text, n) for (sec, text), n in lines.items()
                               if sec == "6.4" and text.startswith("Если ничего не помогло — напишите в чат поддержки")), None)
-            channel_heading = lines.get(("7.1", "Каналы приёма обращений:"))
-            hotline = lines.get(("7.1", "- Телефон горячей линии;"))
-            if help_step is None or channel_heading is None or hotline is None:
+            if help_step is None:
                 return None
             tip, tip_number = help_step
             source = "source/knowledge_base.md#L"
-            answer = "\n\n".join((line.split("|")[2].strip(), tip,
-                                  "Каналы приёма обращений:", "- Телефон горячей линии;"))
+            answer = "\n\n".join((line.split("|")[2].strip(), tip))
             return Passage("6.4", f"{source}{number}", answer, "Техническая ошибка входа, повторите позже",
-                           "login_error_outage", (f"{source}{tip_number}", f"{source}{channel_heading}", f"{source}{hotline}"))
+                           "login_error_outage", (f"{source}{tip_number}",))
     return None
 
 

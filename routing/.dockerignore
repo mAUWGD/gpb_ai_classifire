@@ -1,4 +1,5 @@
 **
 !requirements.txt
+!semantic-requirements.txt
 !*.py
 test_*.py

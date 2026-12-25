@@ -34,7 +34,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8000/v1/requests/$($request.request_id)
 | [PostgreSQL](db/init/) | Хранение обращений, тикетов и трасс |
 | [CRM-заглушка](stubs/crm/) | Тестовые профили клиентов для демо |
 
-Маршрутизатор и агент собираются отдельными Dockerfile. Маршрутизатор загружает модели до прохождения проверки готовности. Если сервис недоступен, воркер направляет обращение на ручную проверку. Compose подключает локальную базу знаний `source/knowledge_base.md` и модели только для чтения. Веб-интерфейс и API доступны на петлевом интерфейсе. Агент, маршрутизатор, CRM и PostgreSQL доступны по внутренней сети Compose. Данные PostgreSQL сохраняются в томе `postgres_data`.
+Маршрутизатор и агент собираются отдельными Dockerfile. При сборке маршрутизатора загружается фиксированная версия семантического энкодера MiniLM. Маршрутизатор загружает энкодер и модели до прохождения проверки готовности и выбирает категорию по семантическому сходству и классификатору на эмбеддингах. Обязательные правила безопасности проверяются независимо. Если сервис недоступен, воркер направляет обращение на ручную проверку. Compose подключает локальную базу знаний `source/knowledge_base.md` и модели только для чтения. Веб-интерфейс и API доступны на петлевом интерфейсе. Агент, маршрутизатор, CRM и PostgreSQL доступны по внутренней сети Compose. Данные PostgreSQL сохраняются в томе `postgres_data`.
 
 ## DeepSeek
 
@@ -51,7 +51,9 @@ docker compose up -d agent
 Для локальных тестов нужен Python 3.13. Сквозная проверка использует запущенный Docker Compose с локальной генерацией ответа.
 
 ```sh
-python -m pip install -r requirements.txt -r routing/requirements.txt pytest
+python -m pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements.txt -r routing/requirements.txt -r routing/semantic-requirements.txt pytest
+python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2', revision='e8f8c211226b894fcb81acc59f3b34ba3efd5f42', device='cpu')"
 python -m pytest -q routing tests
 python scripts/smoke.py
 ```

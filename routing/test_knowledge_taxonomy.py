@@ -1,7 +1,7 @@
 """Check a client wording for every knowledge base topic and verify the API."""
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from .knowledge_taxonomy import TOPICS_BY_ID, classify_knowledge, source_sections
 from .main import process_message
@@ -101,6 +101,16 @@ EXAMPLES = {
 
 
 class KnowledgeTaxonomyTests(unittest.TestCase):
+    def test_semantic_topic_wins_and_safety_rules_do_not_change_labels(self):
+        with patch(f"{classify_knowledge.__module__}.match_topic", return_value=("loan_rates", 0.8, 0.2)):
+            match = classify_knowledge("Как заблокировать карту?")
+            self.assertEqual(match["subcategory"], "loan_rates")
+            self.assertEqual(match["match_method"], "semantic_similarity")
+            result = process_message("С карты списали деньги, операцию не совершал.")
+            self.assertEqual(result["classification"]["subcategory"], "loan_rates")
+            self.assertEqual(result["first_queue"], "HITL")
+            self.assertTrue(result["requires_hitl_review"])
+
     def test_each_topic_has_a_source_and_a_recognized_client_wording(self):
         self.assertEqual(set(EXAMPLES), TOPICS_BY_ID.keys())
         sections = source_sections()

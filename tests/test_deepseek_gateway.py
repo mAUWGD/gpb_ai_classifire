@@ -121,7 +121,7 @@ def test_gateway_does_not_wait_indefinitely_for_keepalive(monkeypatch):
 
 def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     sent = []
-    rephrased = "Откройте «Счета» → «Выписки и справки», укажите период и формат выписки."
+    rephrased = "За выпиской обратитесь через «Главная» → «Чат поддержки». Скачать её непосредственно на демосайте нельзя."
 
     def handle(request):
         data = json.loads(json.loads(request.content)["messages"][1]["content"])
@@ -163,7 +163,7 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
     assert private.reply is None and private.operator_draft is not None
     assert failed.reply is None and decide(failed, None, None, False).branch == "l2"
     assert catalog.reply is not None and "Кредит наличными" in catalog.reply.text
-    assert balance_help.reply is not None and "выберите нужную карту" in balance_help.reply.text
+    assert balance_help.reply is not None and "«Главная» → «Карты»" in balance_help.reply.text
     assert all(answer.usage.tokens_in == 0 for answer in (catalog, balance_help))
 
 
@@ -245,13 +245,13 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
 
 def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch):
     seen = []
-    answer_text = "Откройте «Платежи» → «Лимиты». Подтвердите повышение кодом из SMS или push."
+    answer_text = "Изменение лимитов на демосайте недоступно. Уточните порядок действий через «Главная» → «Чат поддержки»."
 
     def handle(request):
         body = json.loads(json.loads(request.content)["messages"][1]["content"])
         seen.append(body)
         assert len(body["passages"]) == 1
-        assert "«Платежи» → «Лимиты»" in body["passages"][0]["text"]
+        assert "Изменение лимитов" in body["passages"][0]["text"] and "«Чат поддержки»" in body["passages"][0]["text"]
         assert "«Лимиты и безопасность»" not in body["passages"][0]["text"]
         if "answer" in body:
             assert body["answer"] == answer_text
@@ -267,7 +267,7 @@ def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch
             "text": "В каком меню самому искать настройку лимита переводов? Чем подтверждают повышение?",
         })
     answer = AgentResponse.model_validate(response.raise_for_status().json())
-    assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L343-L349"]
+    assert answer.reply and answer.reply.sources == ["source/knowledge_base.md#L435"]
     assert len(seen) == 2
     assert decide(answer, None, None, False).branch == "auto"
 
@@ -301,7 +301,7 @@ def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(mon
         assert data["question"] == "Как заказать выписку по счёту?"
         if "answer" in data:
             return completion('{"fully_supported": true}')
-        return completion('{"answer": "Откройте раздел выписок.", "passage_ids": [0]}')
+        return completion('{"answer": "Обратитесь через «Главная» → «Чат поддержки», на сайте скачать выписку нельзя.", "passage_ids": [0]}')
 
     gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
     monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
