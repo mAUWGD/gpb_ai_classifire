@@ -67,7 +67,7 @@ def test_short_reply_is_classified_by_model_then_answered_and_verified(monkeypat
         if "answer" in data:
             assert len(data["passages"]) >= 1
             source = next(p for p in data["passages"] if "Для запроса выписки или справки" in p["text"])
-            return completion({"route": "L1", "classified_type": "final_answer", "reason": "Подтверждено", "passage_ids": [source["id"]]})
+            return completion({"route": "L1", "classified_type": "final_answer", "grounding_status": "supported", "reason": "Подтверждено", "passage_ids": [source["id"]]})
         evidence = next(passage for passage in data["passages"] if "Для запроса выписки или справки" in passage["text"])
         return completion({"response_type": "final_answer", "answer": "На сайте выписку скачать нельзя. Откройте «Главная» → «Чат поддержки» и направьте запрос.",
                            "passage_ids": [evidence["id"]]})
@@ -120,7 +120,7 @@ def test_model_route_and_mandatory_review_policy_are_enforced(monkeypatch, class
         if "topics" not in data:
             assert expected == "clarify"
             if "answer" in data:
-                return completion({"route": "L1", "classified_type": "clarification",
+                return completion({"route": "L1", "classified_type": "clarification", "grounding_status": "clarification_only",
                                    "reason": "Нужен период выписки", "passage_ids": []})
             return completion({"response_type": "clarification", "answer": "Вам нужна выписка за определённый период?", "passage_ids": []})
         return completion(classification)
@@ -141,7 +141,7 @@ def test_deposit_amount_reaches_generation_and_validator(monkeypatch):
             return completion({"subcategory": "deposit_rates", "operation_intent": "other", "first_queue": "L2",
                                "resolved_question": "Как подобрать вклад?", "risk_reason": None})
         if "answer" in data:
-            return completion({"route": "L1", "classified_type": "clarification",
+            return completion({"route": "L1", "classified_type": "clarification", "grounding_status": "clarification_only",
                                "reason": "Сумма известна, нужен срок", "passage_ids": []})
         return completion({"response_type": "clarification", "answer": "На какой срок вы хотите разместить средства?", "passage_ids": []})
 

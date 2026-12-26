@@ -215,7 +215,7 @@ def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
         if "answer" in payload:
             passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
             answer = payload["answer"]
-            result = {"route": "L1", "classified_type": "final_answer", "reason": "Подтверждено", "passage_ids": [passage["id"]]}
+            result = {"route": "L1", "classified_type": "final_answer", "grounding_status": "supported", "reason": "Подтверждено", "passage_ids": [passage["id"]]}
         else:
             passage = next(p for p in payload["passages"] if "Обслуживание в месяц" in p["text"] and "99 ₽" in p["text"])
             result = {"response_type":"final_answer","answer": "По карте «Стандарт» обслуживание стоит 99 ₽ в месяц, бесплатно при остатке от 30 000 ₽ или тратах от 10 000 ₽. "
@@ -244,11 +244,11 @@ def test_whole_answer_validator_routes():
     ref, source = line_source("| Лимит на один перевод |")
     passage = Passage("5.2", ref, source, "")
     for route in ("L1", "L2", "HITL"):
-        audit = {"route": route, "classified_type": "final_answer", "reason": "Решение", "passage_ids": [0]}
+        audit = {"route": route, "classified_type": "final_answer", "grounding_status": "supported", "reason": "Решение", "passage_ids": [0]}
         result = route_review(audit, "Лимит на один перевод — 600 000 ₽.", [passage], [])
         assert result[0] == route
         assert result[-1] == [ref]
-    audit = {"route": "L1", "classified_type": "clarification", "reason": "Нужен вид перевода", "passage_ids": []}
+    audit = {"route": "L1", "classified_type": "clarification", "grounding_status": "clarification_only", "reason": "Нужен вид перевода", "passage_ids": []}
     assert route_review(audit, "Уточните вид перевода.", [], [])[0] == "L1"
     assert route_review({**audit, "classified_type": "final_answer"}, "Уточните вид перевода.", [], [])[0] == "L2"
     assert route_review(audit, "Сообщите пароль.", [], [])[0] == "HITL"
@@ -260,7 +260,7 @@ def test_deposit_calculator_contradiction_blocks_l1():
     from agent.validators import route_review, demo_calculator_conflict
     ref, source = line_source("- Какая ставка по вкладу?")
     passage = Passage("8", ref, source, "")
-    audit = {"route": "L1", "classified_type": "clarification", "reason": "Ответ полезен", "passage_ids": [0]}
+    audit = {"route": "L1", "classified_type": "clarification", "grounding_status": "supported", "reason": "Ответ полезен", "passage_ids": [0]}
     text = "Актуальные значения и итоговую доходность покажет калькулятор вкладов в приложении."
     checked = route_review(audit, text, [passage], [], question="Какая ставка по вкладу?")
     assert checked[0] == "L2" and checked[1] == "L1"

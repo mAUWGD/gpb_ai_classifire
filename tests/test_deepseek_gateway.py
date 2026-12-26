@@ -21,6 +21,7 @@ def completion(content, reason="stop") -> httpx.Response:
 def review(data, ids, *, reject=False, classified_type="final_answer"):
     assert "response_type" not in data
     return completion(json.dumps({"route": "L2" if reject else "L1", "classified_type": classified_type,
+                                  "grounding_status": "insufficient" if reject else "supported" if ids else "clarification_only",
                                   "reason": "Нет подтверждения" if reject else "Ответ корректен", "passage_ids": ids}))
 
 

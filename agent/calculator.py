@@ -2,7 +2,7 @@
 from calendar import isleap, monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import Decimal, ROUND_HALF_UP, ROUND_CEILING, localcontext
 
 
 D = Decimal
@@ -173,9 +173,49 @@ def calculate_cashback(params, sources):
                    ["Расчёт бонусных баллов при заданной ставке и подходящих покупках. Правила округления банка могут отличаться."])
 
 
+def calculate_reinvestment(params, sources):
+    principal = decimal(params.get("principal"), "сумма", minimum="0.01")
+    rate = decimal(params.get("annual_rate"), "годовая ставка", maximum="100") / 100
+    horizon = decimal(params.get("horizon_months"), "горизонт", minimum="1", maximum="600")
+    cycle = decimal(params.get("cycle_months"), "срок переоткрытия", minimum="1", maximum="600")
+    if horizon != int(horizon) or cycle != int(cycle) or cycle > horizon:
+        raise ParameterError("Сроки должны быть целыми месяцами, цикл не длиннее горизонта")
+    count, remainder = divmod(int(horizon), int(cycle))
+    total = principal * (1 + rate * cycle / 12) ** count * (1 + rate * remainder / 12)
+    return _result("calculate_reinvestment", params, sources, "P × (1 + r × m/12)^n × (1 + r × остаток/12)",
+                   {"cycles": count, "remaining_months": remainder}, {"income": total - principal, "total": total},
+                   ["Условный сценарий с постоянной годовой ставкой, полным реинвестированием в конце каждого цикла, без налогов.",
+                    "Будущие ставки и доступность вкладов не гарантированы; неполный последний цикл рассчитан пропорционально сроку."])
+
+
+def calculate_monthly_contribution(params, sources):
+    target = decimal(params.get("target_amount"), "целевая сумма", minimum="0.01")
+    initial = decimal(params.get("initial_balance", "0"), "начальный капитал")
+    rate = decimal(params.get("annual_rate"), "годовая ставка", maximum="100") / 1200
+    months = decimal(params.get("horizon_months"), "горизонт", minimum="1", maximum="600")
+    timing = params.get("contribution_timing", "end")
+    if months != int(months) or timing not in {"start", "end"}:
+        raise ParameterError("Нужны целое число месяцев и момент взноса start/end")
+    n = int(months)
+    growth = (1 + rate) ** n
+    factor = (growth - 1) / rate if rate else D(n)
+    if timing == "start":
+        factor *= 1 + rate
+    contribution = (max(D(0), target - initial * growth) / factor).quantize(CENT, rounding=ROUND_CEILING)
+    return _result("calculate_monthly_contribution", params, sources,
+                   "max(0, T - P × (1+i)^n) / F; F = ((1+i)^n-1)/i",
+                   {"months": n, "contribution_timing": timing},
+                   {"monthly_contribution": contribution},
+                   ["Условная неизменная годовая ставка, ежемесячная капитализация, без налогов и комиссий.",
+                    "Взносы в начале месяца." if timing == "start" else "Взносы в конце месяца.",
+                    "Если начальный капитал не указан, расчёт ведётся с нуля. Взнос округлён вверх до копейки.",
+                    "Будущая ставка и условия пополнения не гарантированы."])
+
+
 TOOLS = {fn.__name__: fn for fn in (
     calculate_deposit_income, calculate_capitalization, calculate_savings_income,
-    calculate_loan_payment, calculate_transfer_fee, calculate_cashback,
+    calculate_loan_payment, calculate_transfer_fee, calculate_cashback, calculate_reinvestment,
+    calculate_monthly_contribution,
 )}
 
 
@@ -188,6 +228,8 @@ class ParameterGate:
         "calculate_loan_payment": {"principal", "annual_rate", "months", "payment_type"},
         "calculate_transfer_fee": {"amount", "rate"},
         "calculate_cashback": {"amount", "rate", "monthly_cap", "already_earned", "eligible"},
+        "calculate_reinvestment": {"principal", "annual_rate", "horizon_months", "cycle_months"},
+        "calculate_monthly_contribution": {"target_amount", "annual_rate", "horizon_months"},
     }
     OPTIONAL = {
         "calculate_deposit_income": {"cashflows", "minimum_balance"},
@@ -196,6 +238,8 @@ class ParameterGate:
         "calculate_loan_payment": set(),
         "calculate_transfer_fee": {"minimum_fee", "maximum_fee", "free_remaining", "maximum_transfer", "excess_only"},
         "calculate_cashback": set(),
+        "calculate_reinvestment": set(),
+        "calculate_monthly_contribution": {"initial_balance", "contribution_timing"},
     }
 
     @classmethod
@@ -215,7 +259,7 @@ class ParameterGate:
             raise ParameterError("Некорректный список изменений остатка")
 
 
-def tool_schemas():
+def tool_schemas(*, semantic=False):
     """Native function schemas for the complete read-only calculator catalogue."""
     descriptions = {
         "calculate_deposit_income": "Доход по вкладу с отдельной выплатой процентов без капитализации.",
@@ -224,6 +268,8 @@ def tool_schemas():
         "calculate_loan_payment": "Аннуитетный платёж, переплата и общая сумма кредитных платежей.",
         "calculate_transfer_fee": "Комиссия и итоговая сумма перевода по подтверждённому тарифу.",
         "calculate_cashback": "Кешбэк по подходящим покупкам с учётом уже начисленных бонусов и лимита.",
+        "calculate_reinvestment": "Условная долгосрочная доходность при регулярном переоткрытии вклада и реинвестировании всей суммы по постоянной ставке.",
+        "calculate_monthly_contribution": "Минимальный регулярный ежемесячный взнос для накопления целевой суммы к заданному сроку при условной постоянной ставке и ежемесячной капитализации.",
     }
     labels = {
         "principal": "Начальная сумма в рублях", "annual_rate": "Точная годовая ставка в процентах",
@@ -232,10 +278,13 @@ def tool_schemas():
         "minimum_fee": "Минимальная комиссия в рублях", "maximum_fee": "Максимальная комиссия в рублях",
         "free_remaining": "Остаток бесплатного лимита в рублях", "maximum_transfer": "Лимит одного перевода в рублях",
         "monthly_cap": "Месячный лимит кешбэка", "already_earned": "Бонусы, уже начисленные за месяц",
+        "horizon_months": "Полный горизонт стратегии в месяцах", "cycle_months": "Период переоткрытия вклада в месяцах",
+        "target_amount": "Желаемая конечная сумма накоплений в рублях", "initial_balance": "Уже накопленный начальный капитал в рублях",
     }
     properties = {key: {"type": "string", "description": label + ". Передавай фактическое десятичное значение."}
                   for key, label in labels.items()}
     properties.update({
+        "contribution_timing": {"type": "string", "enum": ["start", "end"], "description": "Взнос в начале или конце месяца (по умолчанию в конце)"},
         "start": {"type": "string", "description": "Дата начала, YYYY-MM-DD"},
         "end": {"type": "string", "description": "Дата окончания, YYYY-MM-DD"},
         "payout": {"type": "string", "enum": ["monthly", "at_end"]},
@@ -247,13 +296,22 @@ def tool_schemas():
                                 "properties": {"date": {"type": "string", "description": "YYYY-MM-DD"},
                                                "amount": {"type": "string", "description": "Сумма в рублях со знаком"}}}},
     })
-    return [{"type": "function", "function": {
+    schemas = [{"type": "function", "function": {
         "name": name, "description": descriptions[name],
         "parameters": {"type": "object", "additionalProperties": False,
                        "required": sorted(ParameterGate.REQUIRED[name]),
                        "properties": {key: properties[key] for key in
                                       sorted(ParameterGate.REQUIRED[name] | ParameterGate.OPTIONAL[name])}},
     }} for name in TOOLS]
+    if semantic:
+        for schema in schemas:
+            params = schema["function"]["parameters"]
+            params["properties"]["argument_sources"] = {
+                "type": "object", "description": "Для каждого аргумента укажи список ссылок fact:N или passage:N. scenario допустимо для явно условного предположения.",
+                "additionalProperties": {"type": "array", "items": {"type": "string"}},
+            }
+            params["required"].append("argument_sources")
+    return schemas
 
 
 def call_tool(name, parameters, sources):

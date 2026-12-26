@@ -46,6 +46,33 @@ def validate_math(plan: CalculationPlan, calculation: Calculation):
         elif plan.tool == "calculate_cashback":
             earned = Decimal(p["amount"]) / 100 * Decimal(p["rate"])
             expected = {"cashback": money(min(earned, Decimal(p["monthly_cap"]) - Decimal(p["already_earned"])))}
+        elif plan.tool == "calculate_monthly_contribution":
+            from decimal import localcontext, ROUND_CEILING
+            with localcontext() as ctx:
+                ctx.prec = 40
+                rate = Decimal(p["annual_rate"]) / 1200
+                n = int(Decimal(p["horizon_months"]))
+                initial = Decimal(p.get("initial_balance", "0"))
+                growth, factor = Decimal(1), Decimal(0)
+                for _ in range(n):
+                    growth *= 1 + rate
+                    factor = factor * (1 + rate) + (1 + rate if p.get("contribution_timing") == "start" else 1)
+                needed = max(Decimal(0), Decimal(p["target_amount"]) - initial * growth)
+                expected = {"monthly_contribution": (needed / factor).quantize(Decimal("0.01"), rounding=ROUND_CEILING)}
+        elif plan.tool == "calculate_reinvestment":
+            from decimal import localcontext
+            with localcontext() as ctx:
+                ctx.prec = 40
+                principal = Decimal(p["principal"])
+                balance = principal
+                remaining = int(Decimal(p["horizon_months"]))
+                cycle = int(Decimal(p["cycle_months"]))
+                rate = Decimal(p["annual_rate"]) / 1200
+                while remaining:
+                    months = min(cycle, remaining)
+                    balance += balance * rate * months
+                    remaining -= months
+                expected = {"income": money(balance - principal), "total": money(balance)}
         else:
             from calendar import isleap
             from datetime import date, timedelta
@@ -149,7 +176,28 @@ def demo_calculator_conflict(text, question=""):
     return False
 
 
-def route_review(audit, text, passages, calculations, *, missing=(), question=""):
+def is_pure_clarification(text):
+    """Conservative local guard for the source-free clarification path."""
+    parts = [part.strip(" \t—-•") for part in re.split(r"(?<=[.!?;])\s+|\n+", text)
+             if part.strip(" \t—-•")]
+    requested = False
+    for part in parts:
+        if re.fullmatch(r"(?:здравствуйте|добрый (?:день|вечер)|доброе утро|понимаю|понял[аи]?|"
+                        r"спасибо|хорошо)[.!]?", part, re.I):
+            continue
+        if re.search(r"\b(?:установите|скачайте|откройте|обновите|переустановите|попробуйте|"
+                     r"проверьте|посмотрите|перейдите|воспользуйтесь|настройте|найдите|ищите|"
+                     r"пополните|оплатите|переведите|введите)\b", part, re.I):
+            return False
+        if part.endswith("?") or re.match(r"^(?:условно\s+)?(?:уточните|подскажите|укажите|сообщите|"
+                                          r"скажите|напишите|опишите|назовите|выберите)\b", part, re.I):
+            requested = True
+            continue
+        return False
+    return requested
+
+
+def route_review(audit, text, passages, calculations, *, missing=(), question="", require_context=False):
     """Evaluate the validator's whole-answer route and apply independent local checks."""
     if not isinstance(audit, dict) or not isinstance(audit.get("route"), str):
         return None
@@ -159,6 +207,12 @@ def route_review(audit, text, passages, calculations, *, missing=(), question=""
     if declared not in ("L1", "L2", "HITL"):
         return None
     route = declared
+    grounding_status = audit.get("grounding_status")
+    if route == "L1" and grounding_status not in ("supported", "clarification_only", "insufficient"):
+        return None
+    context_status = audit.get("context_status")
+    if route == "L1" and require_context and context_status not in ("consistent", "conflict"):
+        return None
     classified = audit.get("classified_type")
     if classified not in ("clarification", "final_answer"):
         if route == "L1":
@@ -184,8 +238,17 @@ def route_review(audit, text, passages, calculations, *, missing=(), question=""
     sources = list(dict.fromkeys(source for i in valid_ids
                                  for source in (passages[i].source, *passages[i].related_sources)))
     checks = {check.validator: check for check in basic_checks(text, sources)}
-    if classified == "clarification" and not sources:
-        checks["grounding"] = verdict("grounding", applicable=False)
+    if route == "L1":
+        if context_status == "conflict":
+            checks["context"] = verdict("context", "Параметры или цель расходятся с исходным диалогом: " + reason)
+        if grounding_status == "clarification_only":
+            if classified == "clarification" and is_pure_clarification(text):
+                if not sources:
+                    checks["grounding"] = verdict("grounding", applicable=False)
+            else:
+                checks["grounding"] = verdict("grounding", "Саммэри содержит рекомендации или утверждения, требующие источников")
+        elif grounding_status == "insufficient":
+            checks["grounding"] = verdict("grounding", "Не все существенные утверждения подтверждены: " + reason)
     if missing and classified == "final_answer":
         checks["completeness"] = verdict("completeness", "Запросите недостающие параметры")
     if (route == "L1" and classified == "final_answer" and not load_knowledge().effective
