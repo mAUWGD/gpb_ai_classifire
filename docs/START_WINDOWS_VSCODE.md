@@ -54,7 +54,7 @@ Get-Content .\.local-auth\password
 | Куда зайти | Что использовать |
 |---|---|
 | [Клиентский чат](https://localhost:5173/) | ID `CLI-237683` и пароль из `.local-auth/password` или пароль, выбранный через `--prompt` |
-| [Кабинет оператора](https://localhost:5173/operator) | Демо-токен `dev-operator` |
+| [Кабинет оператора](https://localhost:5174/operator) | Демо-токен `dev-operator` |
 | [Swagger API](http://127.0.0.1:8000/docs) | Описание API. Операторские маршруты принимают Bearer-токен. |
 
 При открытии `https://localhost:5173` браузер может предупредить о самоподписанном сертификате. Убедитесь, что адрес — именно `localhost:5173`, и используйте разрешённое браузером локальное исключение. Проверить HTTPS с явно указанным сертификатом можно из PowerShell:
@@ -84,19 +84,19 @@ Invoke-RestMethod http://127.0.0.1:8000/ready
 Для этого режима нужен Node.js 22, как в Dockerfile фронтенда. Сертификат создайте по шагу 2. В первом терминале VS Code выполните:
 
 ```powershell
-docker compose stop frontend
+docker compose stop demo-site
 docker compose up -d --build --wait api worker
 ```
 
 Во втором терминале из корня проекта запустите Vite:
 
 ```powershell
-Set-Location .\frontend
+Set-Location .\demo-site
 npm.cmd ci
 npm.cmd run dev -- --host 127.0.0.1 --strictPort
 ```
 
-Откройте `https://127.0.0.1:5173` или адрес, показанный Vite. Запросы `/v1/` Vite проксирует в API на `127.0.0.1:8000`. Чтобы вернуться к контейнерному фронтенду, остановите Vite через **Ctrl+C** и выполните из корня проекта `docker compose up -d --build --wait frontend`.
+Откройте `https://127.0.0.1:5173` или адрес, показанный Vite. Запросы `/v1/` Vite проксирует в API на `127.0.0.1:8000`. Для разработки кабинета оператора остановите сервис `frontend` и запустите Vite из папки `frontend` на порту 5174. Чтобы вернуться к контейнерному запуску, остановите Vite через **Ctrl+C** и выполните из корня проекта `docker compose up -d --build --wait demo-site frontend`.
 
 ### Только тесты бэкенда
 
@@ -106,7 +106,7 @@ npm.cmd run dev -- --host 127.0.0.1 --strictPort
 
 ```powershell
 docker compose ps -a
-docker compose logs --tail 80 api worker routing agent frontend
+docker compose logs --tail 80 api worker routing agent demo-site frontend
 docker compose stop
 ```
 

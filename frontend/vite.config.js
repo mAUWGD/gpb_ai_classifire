@@ -3,14 +3,24 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 export default defineConfig(({ command }) => ({
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'demo-site-link',
+    configureServer(server) {
+      server.middlewares.use('/demo', (_request, response) => {
+        response.writeHead(302, { Location: process.env.DEMO_SITE_URL || 'https://localhost:5173/' })
+        response.end()
+      })
+    },
+  }],
   ...(command === 'serve' && {
     server: {
+      port: 5174,
+      strictPort: true,
       https: {
         cert: readFileSync(new URL('../.local-auth/tls/localhost.crt', import.meta.url)),
         key: readFileSync(new URL('../.local-auth/tls/localhost.key', import.meta.url)),
       },
-      proxy: { '/v1': { target: 'http://127.0.0.1:8000', ws: true } },
+      proxy: { '/v1': { target: process.env.OPERATOR_BACKEND_URL || 'http://127.0.0.1:8000', ws: true } },
     },
   }),
 }))

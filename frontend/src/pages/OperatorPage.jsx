@@ -64,7 +64,7 @@ export function OperatorPage() {
   return (
     <div className="operator">
       <header className="operator-header">
-        <a href="/" aria-label="Вернуться в клиентский кабинет"><img src="/Gazprombank.svg.png" alt="Газпромбанк" /></a>
+        <a href="/demo" aria-label="Вернуться в клиентский кабинет"><img src="/Gazprombank.svg.png" alt="Газпромбанк" /></a>
         <span>Кабинет оператора</span>
         {token && <button onClick={() => setToken(null)}>Выйти</button>}
       </header>
