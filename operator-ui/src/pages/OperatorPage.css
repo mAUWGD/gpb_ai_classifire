@@ -13,8 +13,6 @@
   font-weight: 600;
 }
 .operator-header img { display: block; width: min(145px, 29vw); }
-.operator-header button { color: var(--primary-strong); font-weight: 600; }
-.operator > .sign-in { min-height: calc(100dvh - 64px); }
 .operator-main { max-width: 1440px; margin: 0 auto; padding: clamp(16px, 3vw, 40px); }
 .operator-heading { margin-bottom: 22px; }
 .operator-heading h1 { font-size: clamp(23px, 3vw, 32px); }
@@ -41,7 +39,7 @@
 .operator-ticket-list button { display: grid; gap: 3px; width: 100%; padding: 10px; border-bottom: 1px solid var(--border); text-align: left; overflow-wrap: anywhere; }
 .operator-ticket-list button[aria-pressed="true"], .operator-ticket-list button:hover { background: var(--primary-soft); }
 .operator-ticket-list span { font-size: .85rem; }
-.operator-ticket-list span:not(.sign-in__error), .operator-message-heading time, .operator-meta dt { color: var(--text-secondary); }
+.operator-ticket-list span:not(.operator-error), .operator-message-heading time, .operator-meta dt { color: var(--text-secondary); }
 .operator-detail, .operator-reply { display: grid; gap: 14px; }
 .operator-detail { overflow-wrap: anywhere; }
 .operator-detail header p, .operator-queue > p { margin-top: 10px; }

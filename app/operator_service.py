@@ -4,7 +4,7 @@ import hashlib
 import json
 from typing import Any
 
-from sqlalchemy import case, func, select, text, tuple_, update
+from sqlalchemy import and_, case, func, or_, select, text, tuple_, update
 from sqlalchemy.orm import Session
 
 from .auth import Operator
@@ -37,7 +37,10 @@ def _conv_status_for(ticket_status: str) -> str:
     return "awaiting_operator"
 
 
-def ticket_view(t: Ticket) -> dict[str, Any]:
+def ticket_view(t: Ticket, now=None) -> dict[str, Any]:
+    now = now or utcnow()
+    overdue = t.sla_breached_at is not None or (
+        t.status in {"open", "awaiting_operator"} and t.sla_due_at is not None and t.sla_due_at < now)
     return {
         "ticket_id": t.id,
         "conversation_id": t.conversation_id,
@@ -51,21 +54,37 @@ def ticket_view(t: Ticket) -> dict[str, Any]:
         "summary": t.summary,
         "assignee": t.assignee,
         "sla_due_at": _iso(t.sla_due_at),
-        "sla_breached": t.sla_breached_at is not None,
+        "sla_breached": overdue,
         "created_at": _iso(t.created_at),
     }
 
 
 def list_tickets(db: Session, queue: str, status: str | None, priority: str | None, limit: int,
-                 offset: int = 0) -> dict[str, Any]:
+                 offset: int = 0, *, view: str = "all", sort: str = "priority_desc") -> dict[str, Any]:
+    now = utcnow()
     query = select(Ticket).where(Ticket.queue == queue)
+    overdue = or_(Ticket.sla_breached_at.is_not(None),
+                  and_(Ticket.status.in_(["open", "awaiting_operator"]),
+                       Ticket.sla_due_at.is_not(None), Ticket.sla_due_at < now))
+    if view == "active":
+        query = query.where(Ticket.status != "resolved", ~overdue)
+    elif view == "overdue":
+        query = query.where(Ticket.status != "resolved", overdue)
+    elif view == "resolved":
+        query = query.where(Ticket.status == "resolved")
     if status:
         query = query.where(Ticket.status == status)
     if priority:
         query = query.where(Ticket.priority == priority)
-    rows = db.scalars(query.order_by(PRIORITY_RANK, Ticket.created_at, Ticket.id)
+    order = {
+        "priority_desc": (PRIORITY_RANK.asc(), Ticket.created_at.asc()),
+        "priority_asc": (PRIORITY_RANK.desc(), Ticket.created_at.asc()),
+        "date_desc": (Ticket.created_at.desc(), PRIORITY_RANK.asc()),
+        "date_asc": (Ticket.created_at.asc(), PRIORITY_RANK.asc()),
+    }[sort]
+    rows = db.scalars(query.order_by(*order, Ticket.id)
                       .offset(offset).limit(limit + 1)).all()
-    return {"items": [ticket_view(t) for t in rows[:limit]],
+    return {"items": [ticket_view(t, now) for t in rows[:limit]],
             "next_offset": offset + limit if len(rows) > limit else None}
 
 

@@ -1,9 +1,8 @@
-async function request(path, token, { body, signal, key } = {}) {
+async function request(path, { body, signal, key } = {}) {
   const timeout = AbortSignal.timeout(10000)
   const response = await fetch(path, {
     method: body ? 'POST' : 'GET',
     headers: {
-      Authorization: `Bearer ${token}`,
       ...(body && { 'Content-Type': 'application/json' }),
       ...(key && { 'Idempotency-Key': key }),
     },
@@ -14,32 +13,35 @@ async function request(path, token, { body, signal, key } = {}) {
   })
   if (!response.ok) {
     const { error } = await response.json().catch(() => ({}))
-    throw Object.assign(new Error(error?.message ?? 'Не удалось выполнить запрос.'), { status: response.status })
+    const message = response.status === 401 || response.status === 403
+      ? 'Служебный доступ к операторскому API недоступен.'
+      : error?.message ?? 'Не удалось выполнить запрос.'
+    throw Object.assign(new Error(message), { status: response.status })
   }
   return response.json()
 }
 
-export function getTickets(token, { status = '', priority = '', offset = 0, signal } = {}) {
-  const query = new URLSearchParams({ queue: 'l2', limit: '50', offset: String(offset) })
+export function getTickets({ status = '', priority = '', view = 'active', sort = 'priority_desc', offset = 0, signal } = {}) {
+  const query = new URLSearchParams({ queue: 'l2', limit: '50', offset: String(offset), view, sort })
   if (status) query.set('status', status)
   if (priority) query.set('priority', priority)
-  return request(`/v1/tickets?${query}`, token, { signal })
+  return request(`/v1/tickets?${query}`, { signal })
 }
 
 function ticketPath(id) {
   return `/v1/tickets/${encodeURIComponent(id)}`
 }
 
-export function getTicket(token, id, signal, before) {
+export function getTicket(id, signal, before) {
   const query = new URLSearchParams({ message_limit: '50' })
   if (before) query.set('before_message', before)
-  return request(`${ticketPath(id)}?${query}`, token, { signal })
+  return request(`${ticketPath(id)}?${query}`, { signal })
 }
 
-export function sendTicketReply(token, id, text, close, key) {
-  return request(`${ticketPath(id)}/reply`, token, { body: { text, close }, key })
+export function sendTicketReply(id, text, close, key) {
+  return request(`${ticketPath(id)}/reply`, { body: { text, close }, key })
 }
 
-export function updateTicketStatus(token, id, status) {
-  return request(`${ticketPath(id)}/status`, token, { body: { status } })
+export function updateTicketStatus(id, status) {
+  return request(`${ticketPath(id)}/status`, { body: { status } })
 }

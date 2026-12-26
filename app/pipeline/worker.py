@@ -137,6 +137,21 @@ def process(claim, agent: AgentClient, crm: CrmClient) -> None:
     exhausted = claim.attempts > MAX_ATTEMPTS
     with SessionLocal() as db:
         data = _load(db, claim.request_id)
+        request = db.get(Request, claim.request_id, with_for_update=True, populate_existing=True)
+        if request.status != "processing" or request.attempts != claim.attempts:
+            return
+        active = db.scalar(
+            select(Ticket)
+            .where(Ticket.conversation_id == data["conversation_id"], Ticket.status.in_(ACTIVE_TICKET_STATUSES))
+            .order_by(Ticket.created_at.desc(), Ticket.id)
+            .limit(1)
+            .with_for_update()
+        )
+        if active is not None:
+            decision = Decision("l2", "active_operator_ticket", active.priority, reason="active_operator_ticket")
+            _execute(db, data, decision, None, None, False, 0, 0, attempt=claim.attempts, active_ticket=active)
+            db.commit()
+            return
         account = db.get(ClientAccount, data["client_id"]) if data["client_id"].startswith(REGISTERED_PREFIX) else None
 
     crm_ctx, crm_degraded, crm_ms = None, False, 0
@@ -247,13 +262,14 @@ def _execute(
     agent_ms: int,
     *,
     attempt: int | None = None,
+    active_ticket: Ticket | None = None,
 ) -> None:
     now = utcnow()
     rid = data["request_id"]
 
     # Защита от повторного исполнения: если аренда истекла и запрос уже обработан другим воркером,
     # второй раз сообщение клиенту не пишем
-    locked = db.get(Request, rid, with_for_update=True)
+    locked = db.get(Request, rid, with_for_update=True, populate_existing=True)
     if locked is None or locked.status == "done" or (
         attempt is not None and (locked.status != "processing" or locked.attempts != attempt)
     ):
@@ -262,6 +278,8 @@ def _execute(
 
     # Трейсы: по одной строке на шаг, только маскированные данные
     agent_output = {}
+    if active_ticket is not None:
+        agent_output["skipped"] = "active_operator_ticket"
     if resp and resp.supervisor:
         agent_output["supervisor"] = resp.supervisor.model_dump()
     if resp and resp.entities:
@@ -301,7 +319,17 @@ def _execute(
     escalation_reason = None
     handoff_reason = None
 
-    if decision.branch in ("l2", "escalated"):
+    if active_ticket is not None:
+        ticket_id, ticket_reused = active_ticket.id, True
+        active_ticket.status = "awaiting_operator"
+        active_ticket.updated_at = now
+        incoming = db.get(Message, data["message_id"])
+        incoming.ticket_id = ticket_id
+        text_out = None
+        conv_status = "awaiting_operator"
+        event_type = "routed_l2"
+        handoff_reason = decision.reason or decision.rule
+    elif decision.branch in ("l2", "escalated"):
         ticket_id, ticket_reused = _create_ticket(db, data, resp, decision, now)
         text_out = HANDOVER_TEXT
         conv_status = "awaiting_operator"
@@ -317,18 +345,19 @@ def _execute(
         conv_status = "awaiting_client" if asking else "open"
         event_type = "clarify_sent" if asking else "auto_resolved"
 
-    text_out = mask_pii(text_out)
-    msg = Message(
-        id=new_id("msg"), conversation_id=data["conversation_id"], author="agent",
-        text=text_out, ticket_id=ticket_id, created_at=now,
-    )
-    db.add(msg)
-    db.flush()
-
-    db.add(Delivery(
-        message_id=msg.id, channel=data["channel"], idempotency_key=f"deliver:{msg.id}",
-        status="pending", attempts=0, created_at=now, updated_at=now,
-    ))
+    msg = None
+    if text_out is not None:
+        text_out = mask_pii(text_out)
+        msg = Message(
+            id=new_id("msg"), conversation_id=data["conversation_id"], author="agent",
+            text=text_out, ticket_id=ticket_id, created_at=now,
+        )
+        db.add(msg)
+        db.flush()
+        db.add(Delivery(
+            message_id=msg.id, channel=data["channel"], idempotency_key=f"deliver:{msg.id}",
+            status="pending", attempts=0, created_at=now, updated_at=now,
+        ))
     db.add(Event(
         conversation_id=data["conversation_id"], request_id=rid, ticket_id=ticket_id,
         type=event_type, payload={"rule": decision.rule, "branch": decision.branch, "ticket_reused": ticket_reused, "reason": handoff_reason},
@@ -347,8 +376,8 @@ def _execute(
             "complexity": resp.complexity,
             "priority": decision.priority,
         } if resp else None,
-        "reply": {"text": text_out},
-        "reply_message_id": msg.id,
+        "reply": {"text": text_out} if msg else None,
+        "reply_message_id": msg.id if msg else None,
         "sources": citeable_sources(sources) if source_version else [],
         "knowledge_version": source_version,
         "handoff_reason": handoff_reason,
@@ -364,11 +393,12 @@ def _execute(
     req.lease_until = None
     req.updated_at = now
 
-    emit(db, {
-        "type": "message.created", "client_id": data["client_id"],
-        "conversation_id": data["conversation_id"], "message_id": msg.id,
-        "request_id": rid, "author": "agent",
-    })
+    if msg is not None:
+        emit(db, {
+            "type": "message.created", "client_id": data["client_id"],
+            "conversation_id": data["conversation_id"], "message_id": msg.id,
+            "request_id": rid, "author": "agent",
+        })
     emit(db, {
         "type": "request.updated", "client_id": data["client_id"],
         "conversation_id": data["conversation_id"], "request_id": rid,

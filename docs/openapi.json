@@ -949,6 +949,38 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "active",
+                "overdue",
+                "resolved",
+                "all"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "View"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "priority_desc",
+                "priority_asc",
+                "date_desc",
+                "date_asc"
+              ],
+              "type": "string",
+              "default": "priority_desc",
+              "title": "Sort"
+            }
           }
         ],
         "responses": {

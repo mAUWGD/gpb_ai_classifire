@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -20,10 +22,12 @@ def list_tickets(
     priority: str | None = Query(default=None, max_length=20),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    view: Literal["active", "overdue", "resolved", "all"] = "all",
+    sort: Literal["priority_desc", "priority_asc", "date_desc", "date_asc"] = "priority_desc",
     _op: Operator = Depends(require_roles(*OPERATOR)),
     db: Session = Depends(get_session),
 ):
-    return svc.list_tickets(db, queue, status, priority, limit, offset)
+    return svc.list_tickets(db, queue, status, priority, limit, offset, view=view, sort=sort)
 
 
 @router.get("/tickets/{ticket_id}")

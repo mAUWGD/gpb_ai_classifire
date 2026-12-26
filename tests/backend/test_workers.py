@@ -119,3 +119,68 @@ def test_sla_marks_expired_operator_ticket_once_and_skips_customer_wait(backend)
         assert marked.sla_breached_at is not None
         assert db.get(Ticket, waiting_id).sla_breached_at is None
         assert db.scalar(select(func.count(Event.id)).where(Event.type == "sla_breach")) == 1
+
+
+def test_active_ticket_followup_skips_agent_and_does_not_send_new_bot_message(backend):
+    http, sessions = backend
+    first = submit(http, "Нужен оператор")
+    complete(sessions, first["request_id"])
+    with sessions() as db:
+        ticket = db.scalar(select(Ticket).where(Ticket.request_id == first["request_id"]))
+        ticket_id = ticket.id
+    assert http.post(f"/v1/tickets/{ticket_id}/status", headers=OPERATOR,
+                     json={"status": "awaiting_client"}).status_code == 200
+    followup = submit(http, "Вот дополнительная информация", first["conversation_id"])
+
+    class NoCalls:
+        def process(self, _payload):
+            pytest.fail("The agent must not be called for a human-owned conversation")
+
+        def get_context(self, _client_id):
+            pytest.fail("CRM is unnecessary for an existing operator ticket")
+
+    worker.process(worker.claim_one(), NoCalls(), NoCalls())
+    with sessions() as db:
+        req = db.get(Request, followup["request_id"])
+        assert req.status == "done" and req.decision == "l2"
+        assert req.result["ticket_id"] == ticket_id
+        assert req.result["reply"] is None
+        assert db.get(Message, req.message_id).ticket_id == ticket_id
+        assert db.get(Ticket, ticket_id).status == "awaiting_operator"
+        assert db.scalar(select(func.count(Ticket.id))) == 1
+        assert db.scalar(select(func.count(Message.id)).where(Message.author == "agent")) == 1
+        assert db.scalar(select(func.count(Delivery.id))) == 1
+        trace = db.scalar(select(Trace).where(Trace.request_id == req.request_id, Trace.step == "agent"))
+        assert trace.output_masked == {"skipped": "active_operator_ticket"}
+
+
+def test_operator_queue_views_and_sort_are_applied_before_pagination(backend):
+    http, sessions = backend
+    accepted = [submit(http, f"Тикет {index}") for index in range(4)]
+    for item in accepted:
+        complete(sessions, item["request_id"])
+    with sessions.begin() as db:
+        tickets = [db.scalar(select(Ticket).where(Ticket.request_id == item["request_id"])) for item in accepted]
+        now = utcnow()
+        for index, ticket in enumerate(tickets):
+            ticket.created_at = now - timedelta(minutes=10 - index)
+            ticket.sla_due_at = now + timedelta(hours=1)
+        tickets[0].priority = "low"
+        tickets[1].priority = "critical"
+        tickets[2].sla_due_at = now - timedelta(seconds=10)
+        tickets[3].status = "resolved"
+        ids = [ticket.id for ticket in tickets]
+
+    def listed(**params):
+        response = http.get("/v1/tickets", headers=OPERATOR, params=params)
+        assert response.status_code == 200
+        return [item["ticket_id"] for item in response.json()["items"]]
+
+    assert listed(view="active") == [ids[1], ids[0]]
+    assert listed(view="overdue") == [ids[2]]
+    assert listed(view="resolved") == [ids[3]]
+    assert set(listed(view="all")) == set(ids)
+    assert listed(view="active", sort="date_asc", limit=1) == [ids[0]]
+    assert listed(view="active", sort="date_desc", limit=1) == [ids[1]]
+    assert listed(view="active", sort="priority_asc", limit=1) == [ids[0]]
+    assert listed(view="active", sort="priority_desc", limit=1, offset=1) == [ids[0]]

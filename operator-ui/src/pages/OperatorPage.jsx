@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getTicket, getTickets, sendTicketReply, updateTicketStatus } from '../data/operatorApi.js'
 import './OperatorPage.css'
 
@@ -9,6 +9,14 @@ const statuses = {
   resolved: 'Решён',
 }
 const priorities = { critical: 'Критический', high: 'Высокий', normal: 'Обычный', low: 'Низкий' }
+const views = { active: 'Актуальные', overdue: 'Просроченные', resolved: 'Закрытые', all: 'Все тикеты' }
+const sortOptions = {
+  priority_desc: 'Сначала высокий приоритет',
+  priority_asc: 'Сначала низкий приоритет',
+  date_desc: 'Сначала новые',
+  date_asc: 'Сначала старые',
+}
+const activeStatuses = { open: statuses.open, awaiting_operator: statuses.awaiting_operator, awaiting_client: statuses.awaiting_client }
 const authors = { client: 'Клиент', operator: 'Оператор', agent: 'Агент' }
 const events = {
   routed_l2: 'Передан оператору',
@@ -37,53 +45,19 @@ function Filter({ title, value, onChange, options, all }) {
 }
 
 export function OperatorPage() {
-  const [token, setToken] = useState(null)
-  const [loginError, setLoginError] = useState('')
-  const [checking, setChecking] = useState(false)
-  const expire = useCallback(() => {
-    setLoginError('Доступ завершён. Введите токен снова.')
-    setToken(null)
-  }, [])
-
-  async function signIn(event) {
-    event.preventDefault()
-    const value = new FormData(event.currentTarget).get('token').trim()
-    if (!value || checking) return
-    setChecking(true)
-    setLoginError('')
-    try {
-      await getTickets(value)
-      setToken(value)
-    } catch (error) {
-      setLoginError(error.status === 403 ? 'У токена нет роли оператора L2.' : error.message)
-    } finally {
-      setChecking(false)
-    }
-  }
-
   return (
     <div className="operator">
       <header className="operator-header">
         <a href="/demo" aria-label="Вернуться в клиентский кабинет"><img src="/Gazprombank.svg.png" alt="Газпромбанк" /></a>
         <span>Кабинет оператора</span>
-        {token && <button onClick={() => setToken(null)}>Выйти</button>}
       </header>
-      {token ? <Workspace token={token} onExpire={expire} /> : (
-        <main className="sign-in">
-          <form className="sign-in__form" onSubmit={signIn}>
-            <h1>Вход оператора</h1>
-            <label>Токен доступа<input name="token" type="password" required autoComplete="off" /></label>
-            {loginError && <p className="sign-in__error" role="alert">{loginError}</p>}
-            <button disabled={checking}>{checking ? 'Проверяем…' : 'Войти'}</button>
-          </form>
-        </main>
-      )}
+      <Workspace />
     </div>
   )
 }
 
-function Workspace({ token, onExpire }) {
-  const [filters, setFilters] = useState({ status: '', priority: '' })
+function Workspace() {
+  const [filters, setFilters] = useState({ view: 'active', status: '', priority: '', sort: 'priority_desc' })
   const [activeId, setActiveId] = useState(null)
   const [offset, setOffset] = useState(0)
   const [revision, setRevision] = useState(0)
@@ -91,18 +65,20 @@ function Workspace({ token, onExpire }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    getTickets(token, { ...filters, offset, signal: controller.signal }).then(
+    getTickets({ ...filters, offset, signal: controller.signal }).then(
       ({ items, next_offset }) => {
-        if (!controller.signal.aborted) setQueue({ items, nextOffset: next_offset, loading: false, error: '' })
+        if (!controller.signal.aborted) {
+          setQueue({ items, nextOffset: next_offset, loading: false, error: '' })
+          setActiveId((selected) => items.some((item) => item.ticket_id === selected) ? selected : null)
+        }
       },
       (error) => {
         if (controller.signal.aborted) return
-        if (error.status === 401) onExpire()
-        else setQueue({ items: [], loading: false, error: error.message })
+        setQueue({ items: [], loading: false, error: error.message })
       },
     )
     return () => controller.abort()
-  }, [filters, offset, revision, token, onExpire])
+  }, [filters, offset, revision])
 
   function refresh() {
     setQueue((current) => ({ ...current, loading: true, error: '' }))
@@ -112,12 +88,14 @@ function Workspace({ token, onExpire }) {
   function filter(key, value) {
     setQueue({ items: [], loading: true, error: '' })
     setOffset(0)
-    setFilters((current) => ({ ...current, [key]: value }))
+    setActiveId(null)
+    setFilters((current) => ({ ...current, ...(key === 'view' ? { status: '' } : {}), [key]: value }))
   }
 
   function changePage(nextOffset) {
     setQueue({ items: [], loading: true, error: '' })
     setOffset(nextOffset)
+    setActiveId(null)
   }
 
   return (
@@ -129,11 +107,13 @@ function Workspace({ token, onExpire }) {
       <div className="operator-columns">
         <section className="operator-card operator-queue" aria-label="Очередь тикетов">
           <div className="operator-filters">
-            <Filter title="Статус" value={filters.status} onChange={(value) => filter('status', value)} options={statuses} all="Все статусы" />
+            <Filter title="Показать" value={filters.view} onChange={(value) => filter('view', value)} options={views} />
+            {filters.view !== 'resolved' && <Filter title="Статус" value={filters.status} onChange={(value) => filter('status', value)} options={filters.view === 'all' ? statuses : activeStatuses} all="Все статусы" />}
             <Filter title="Приоритет" value={filters.priority} onChange={(value) => filter('priority', value)} options={priorities} all="Все приоритеты" />
+            <Filter title="Сортировка" value={filters.sort} onChange={(value) => filter('sort', value)} options={sortOptions} />
           </div>
           {queue.loading && <p role="status">Загружаем очередь…</p>}
-          {queue.error && <p role="alert" className="sign-in__error">{queue.error}</p>}
+          {queue.error && <p role="alert" className="operator-error">{queue.error}</p>}
           {!queue.loading && !queue.error && !queue.items.length && <p>По этим условиям тикетов нет.</p>}
           <ul className="operator-ticket-list">
             {queue.items.map((item) => (
@@ -141,7 +121,8 @@ function Workspace({ token, onExpire }) {
                 <button type="button" aria-pressed={item.ticket_id === activeId} onClick={() => setActiveId(item.ticket_id)}>
                   <strong>{item.summary || item.ticket_id}</strong>
                   <span>{item.ticket_id} · {statuses[item.status] ?? item.status}</span>
-                  <span className={item.sla_breached ? 'sign-in__error' : ''}>
+                  <span>{dateLabel(item.created_at)}</span>
+                  <span className={item.sla_breached ? 'operator-error' : ''}>
                     {priorities[item.priority] ?? item.priority}{item.sla_breached ? ' · SLA просрочен' : ''}
                   </span>
                 </button>
@@ -157,14 +138,14 @@ function Workspace({ token, onExpire }) {
           )}
         </section>
         {activeId ? (
-          <Ticket key={activeId} id={activeId} token={token} revision={revision} onUpdate={refresh} onExpire={onExpire} />
+          <Ticket key={activeId} id={activeId} revision={revision} onUpdate={refresh} />
         ) : <section className="operator-card"><p>Выберите тикет, чтобы открыть переписку.</p></section>}
       </div>
     </main>
   )
 }
 
-function Ticket({ id, token, revision, onUpdate, onExpire }) {
+function Ticket({ id, revision, onUpdate }) {
   const [ticket, setTicket] = useState(null)
   const [older, setOlder] = useState(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -179,7 +160,7 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    getTicket(token, id, controller.signal).then(
+    getTicket(id, controller.signal).then(
       (data) => {
         if (controller.signal.aborted) return
         setTicket(data)
@@ -189,12 +170,11 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
       },
       (failure) => {
         if (controller.signal.aborted) return
-        if (failure.status === 401) onExpire()
-        else setLoadError(failure.message)
+        setLoadError(failure.message)
       },
     )
     return () => controller.abort()
-  }, [id, revision, token, onExpire])
+  }, [id, revision])
 
   async function save(action, successMessage) {
     if (saving) return
@@ -206,8 +186,7 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
       setNotice(successMessage)
       onUpdate()
     } catch (failure) {
-      if (failure.status === 401) onExpire()
-      else setError(failure.message)
+      setError(failure.message)
     } finally {
       setSaving(false)
     }
@@ -217,15 +196,14 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
     setLoadingOlder(true)
     setError('')
     try {
-      const page = await getTicket(token, id, undefined, older?.previous_message ?? ticket.previous_message)
+      const page = await getTicket(id, undefined, older?.previous_message ?? ticket.previous_message)
       setOlder((existing) => ({
         messages: [...page.messages, ...(existing?.messages ?? [])],
         agent_context: [...page.agent_context, ...(existing?.agent_context ?? [])],
         previous_message: page.previous_message,
       }))
     } catch (failure) {
-      if (failure.status === 401) onExpire()
-      else setError(failure.message)
+      setError(failure.message)
     } finally {
       setLoadingOlder(false)
     }
@@ -240,7 +218,7 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
     }
     const { key } = lastReply.current
     save(async () => {
-      const result = await sendTicketReply(token, id, trimmed, close, key)
+      const result = await sendTicketReply(id, trimmed, close, key)
       lastReply.current = null
       setTicket((current) => ({ ...current, status: result.status }))
       setNextStatus(result.status)
@@ -253,14 +231,14 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
     event.preventDefault()
     if (nextStatus === ticket.status) return
     save(async () => {
-      const result = await updateTicketStatus(token, id, nextStatus)
+      const result = await updateTicketStatus(id, nextStatus)
       setTicket((current) => ({ ...current, status: result.status }))
     }, 'Статус обновлён.')
   }
 
   if (!ticket) return (
     <section className="operator-card">
-      {loadError ? <p role="alert" className="sign-in__error">{loadError}</p> : <p role="status">Загружаем тикет…</p>}
+      {loadError ? <p role="alert" className="operator-error">{loadError}</p> : <p role="status">Загружаем тикет…</p>}
     </section>
   )
 
@@ -278,7 +256,7 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
         <div><dt>Сложность</dt><dd>{ticket.complexity ?? '—'}</dd></div>
         <div><dt>Приоритет</dt><dd>{priorities[ticket.priority] ?? ticket.priority}</dd></div>
         <div><dt>Категория</dt><dd>{[ticket.category, ticket.subcategory].filter(Boolean).join(' / ') || '—'}</dd></div>
-        <div><dt>Срок SLA</dt><dd className={ticket.sla_breached ? 'sign-in__error' : ''}>{dateLabel(ticket.sla_due_at)}{ticket.sla_breached ? ' · Просрочен' : ''}</dd></div>
+        <div><dt>Срок SLA</dt><dd className={ticket.sla_breached ? 'operator-error' : ''}>{dateLabel(ticket.sla_due_at)}{ticket.sla_breached ? ' · Просрочен' : ''}</dd></div>
         {ticket.reason && <div><dt>Причина передачи</dt><dd>{ticket.reason}</dd></div>}
         {ticket.assignee && <div><dt>Ответственный</dt><dd>{ticket.assignee}</dd></div>}
       </dl>
@@ -286,7 +264,7 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
         <Filter title="Новый статус" value={nextStatus} onChange={setNextStatus} options={statuses} />
         <button className="operator-button" disabled={saving || nextStatus === ticket.status}>Сохранить статус</button>
       </form>
-      {loadError && <p role="alert" className="sign-in__error">{loadError}</p>}
+      {loadError && <p role="alert" className="operator-error">{loadError}</p>}
       <h3>Переписка</h3>
       {previousMessage && <button className="operator-button" onClick={loadOlder} disabled={loadingOlder}>Загрузить более ранние сообщения</button>}
       <ol className="operator-messages">
@@ -315,7 +293,7 @@ function Ticket({ id, token, revision, onUpdate, onExpire }) {
           <button className="operator-button operator-button--primary" disabled={saving || !text.trim()}>Отправить ответ</button>
         </div>
       </form>
-      {error && <p role="alert" className="sign-in__error">{error}</p>}
+      {error && <p role="alert" className="operator-error">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {!!ticket.events.length && (
         <details className="operator-events">
