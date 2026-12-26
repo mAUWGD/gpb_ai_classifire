@@ -1,4 +1,4 @@
-"""DeepSeek gateway for writing and verifying answers from public passages."""
+"""LLM gateway for writing and verifying answers from public passages."""
 
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -165,7 +165,7 @@ _MAX_RESPONSE_BYTES = 32_768
 
 
 def _priced_usage(counts, reasoning):
-    prefix = "DEEPSEEK_REASONING_" if reasoning else "DEEPSEEK_"
+    prefix = "LLM_REASONING_" if reasoning else "LLM_"
     try:
         input_price = Decimal(os.getenv(prefix + "INPUT_USD_PER_MILLION", ""))
         output_price = Decimal(os.getenv(prefix + "OUTPUT_USD_PER_MILLION", ""))
@@ -212,12 +212,12 @@ class FollowupClassification:
     risk_reason: str | None
 
 
-class DeepSeekGateway:
-    def __init__(self, api_key: str, model: str, *, transport: httpx.BaseTransport | None = None):
+class LLMGateway:
+    def __init__(self, api_key: str, model: str, *, base_url: str, transport: httpx.BaseTransport | None = None):
         self.model = model
-        self.reasoning_model = os.getenv("DEEPSEEK_REASONING_MODEL", "").strip() or model
+        self.reasoning_model = os.getenv("LLM_REASONING_MODEL", "").strip() or model
         self._client = httpx.Client(
-            base_url="https://api.deepseek.com",
+            base_url=base_url,
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=httpx.Timeout(7.0, connect=2.0),
             transport=transport,
@@ -225,9 +225,14 @@ class DeepSeekGateway:
 
     @classmethod
     def from_env(cls) -> Self | None:
-        key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-        model = os.getenv("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
-        return cls(key, model) if key else None
+        key = os.getenv("LLM_API_KEY", "").strip()
+        if not key:
+            return None
+        model = os.getenv("LLM_MODEL", "").strip()
+        base_url = os.getenv("LLM_BASE_URL", "").strip()
+        if not model or not base_url:
+            raise ValueError("LLM_MODEL and LLM_BASE_URL are required when LLM_API_KEY is set")
+        return cls(key, model, base_url=base_url)
 
     def close(self) -> None:
         self._client.close()
@@ -380,21 +385,21 @@ class DeepSeekGateway:
                     content = bytearray()
                     for chunk in response.iter_bytes():
                         if monotonic() >= deadline or len(content) + len(chunk) > _MAX_RESPONSE_BYTES:
-                            _LOG.warning("DeepSeek response exceeded its time or size limit")
+                            _LOG.warning("LLM response exceeded its time or size limit")
                             return None, Usage()
                         content.extend(chunk)
                 body = json.loads(content)
                 break
             except httpx.TransportError as exc:
                 remaining = deadline - monotonic()
-                _LOG.warning("DeepSeek transport failure (%s)", type(exc).__name__)
+                _LOG.warning("LLM transport failure (%s)", type(exc).__name__)
                 if attempt or remaining < 0.5:
                     return None, Usage()
             except httpx.HTTPStatusError as exc:
-                _LOG.warning("DeepSeek returned HTTP %d", exc.response.status_code)
+                _LOG.warning("LLM returned HTTP %d", exc.response.status_code)
                 return None, Usage()
             except (httpx.RequestError, ValueError) as exc:
-                _LOG.warning("DeepSeek request failed (%s)", type(exc).__name__)
+                _LOG.warning("LLM request failed (%s)", type(exc).__name__)
                 return None, Usage()
 
         usage = Usage()
@@ -426,12 +431,12 @@ class DeepSeekGateway:
                 content = choice["message"]["content"].strip()
                 fence = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", content, re.I | re.S)
                 return json.loads(fence[1] if fence else content), usage
-            _LOG.warning("DeepSeek incomplete response request=%s stage=%s finish=%s", request_id, stage, finish)
+            _LOG.warning("LLM incomplete response request=%s stage=%s finish=%s", request_id, stage, finish)
         except json.JSONDecodeError as exc:
-            _LOG.warning("DeepSeek invalid JSON request=%s stage=%s finish=%s position=%d error=%s",
+            _LOG.warning("LLM invalid JSON request=%s stage=%s finish=%s position=%d error=%s",
                          request_id, stage, finish, exc.pos, exc.msg)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
-            _LOG.warning("DeepSeek invalid envelope request=%s stage=%s error=%s",
+            _LOG.warning("LLM invalid envelope request=%s stage=%s error=%s",
                          request_id, stage, type(exc).__name__)
         return None, usage
 
@@ -508,7 +513,7 @@ class DeepSeekGateway:
         ids = result.get("passage_ids")
         response_type = result.get("response_type") if "drafts" in inputs else None
         if "drafts" in inputs and response_type not in ("clarification", "final_answer"):
-            _LOG.warning("DeepSeek invalid synthesis request=%s reason=response_type", context.request_id)
+            _LOG.warning("LLM invalid synthesis request=%s reason=response_type", context.request_id)
             response_type = None
         if not isinstance(answer, str) or not 1 <= len(answer.strip()) <= 4000:
             problem = "answer_type_or_length"
@@ -519,7 +524,7 @@ class DeepSeekGateway:
         else:
             problem = None
         if problem:
-            _LOG.warning("DeepSeek invalid candidate request=%s stage=%s reason=%s", context.request_id,
+            _LOG.warning("LLM invalid candidate request=%s stage=%s reason=%s", context.request_id,
                          "synthesis" if "drafts" in inputs else "draft", problem)
             return None, usage
         # Candidate references are hints. Only independently audited references

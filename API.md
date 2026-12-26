@@ -439,7 +439,7 @@ docker compose cp scripts/validate_agent.py api:/app/validate_agent.py
 docker compose exec api python /app/validate_agent.py --url http://agent:8002
 ```
 
-Скрипт отправляет тестовые запросы агенту; при подключённом ключе DeepSeek возможны реальные вызовы модели.
+Скрипт отправляет тестовые запросы агенту; при подключённом ключе LLM возможны реальные вызовы модели.
 
 ---
 

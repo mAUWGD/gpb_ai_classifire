@@ -80,7 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    agent_module.app.state.deepseek = None
+    agent_module.app.state.llm = None
     agent_module.app.state.routing = None
     load_routing_models()
     evaluate()

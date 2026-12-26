@@ -6,7 +6,7 @@ import pytest
 from agent.app import app, process
 from agent.calculation_plan import plan_calculation
 from agent.calculator import call_tool, ParameterError
-from agent.deepseek import ComposedAnswer
+from agent.llm import ComposedAnswer
 from agent.evidence import EvidenceGate, hybrid_search
 from agent.retrieval import Passage
 from agent.supervisor import Supervisor, Task
@@ -65,7 +65,7 @@ def test_zero_rate_and_dated_withdrawal():
 
 @pytest.fixture
 def local(monkeypatch):
-    monkeypatch.setattr(app.state, "deepseek", None, raising=False)
+    monkeypatch.setattr(app.state, "llm", None, raising=False)
     monkeypatch.setattr(app.state, "routing", None, raising=False)
     return lambda text, **kw: process(request(text, **kw), "r")
 
@@ -142,15 +142,15 @@ def test_evidence_gate_rejects_conflicting_tariffs(monkeypatch):
 def test_reasoning_gateway_plans_complex_task(monkeypatch):
     import httpx
     import json
-    from agent.deepseek import DeepSeekGateway
-    monkeypatch.setenv("DEEPSEEK_REASONING_MODEL", "reasoning-model")
+    from agent.llm import LLMGateway
+    monkeypatch.setenv("LLM_REASONING_MODEL", "reasoning-model")
     def handler(request):
         payload = json.loads(request.content)
         assert payload["model"] == "flash" and payload["thinking"]["type"] == "disabled"
         assert "planning_tasks" in json.loads(payload["messages"][1]["content"])
         return httpx.Response(200, json={"choices": [{"message": {"content": '{"steps":["Проверить условия"]}'},
                                                       "finish_reason": "stop"}]})
-    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handler))
+    gateway = LLMGateway("test", "flash", base_url="https://llm.example", transport=httpx.MockTransport(handler))
     try:
         steps, _ = gateway.plan_complex(request("Вопрос"), "Вопрос",
                                         [{"text": "Вопрос", "topic": "other", "tool": "rag"}], deadline=None)
@@ -197,7 +197,7 @@ def test_supervisor_preserves_draft_on_validator_l2(monkeypatch):
 def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
     import json
     import httpx
-    from agent.deepseek import DeepSeekGateway
+    from agent.llm import LLMGateway
     from fastapi.testclient import TestClient
 
     q = "В каких случаях взимается комиссия за обслуживание дебетовой карты?"
@@ -224,8 +224,8 @@ def test_complex_product_question_real_retrieval_and_mock_provider(monkeypatch):
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(result, ensure_ascii=False)},
                                                       "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 10}})
 
-    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test", "flash", base_url="https://llm.example", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         response = service.post("/v1/process", json=request(q).model_dump()).raise_for_status().json()
     from app.pipeline.contract import AgentResponse

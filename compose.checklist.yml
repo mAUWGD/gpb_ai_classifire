@@ -7,7 +7,7 @@ services:
       CRM_ADMIN_ENABLED: "1"
   agent:
     environment:
-      DEEPSEEK_API_KEY: ""
+      LLM_API_KEY: ""
   operator-ui:
     ports: !override ["127.0.0.1:15174:443"]
     environment:

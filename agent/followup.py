@@ -2,7 +2,7 @@
 
 import re
 
-from agent.deepseek import FollowupClassification
+from agent.llm import FollowupClassification
 from app.pipeline.contract import AgentRequest, Reply, Usage
 from app.pipeline.public_terms import RATE_CLARIFICATION
 from routing.clean import clean_text

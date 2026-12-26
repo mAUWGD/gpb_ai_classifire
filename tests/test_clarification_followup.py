@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent.app import app
-from agent.deepseek import DeepSeekGateway
+from agent.llm import LLMGateway
 from app.pipeline.contract import AgentResponse
 from app.pipeline.policy import decide
 from routing.knowledge_taxonomy import TOPICS_BY_ID
@@ -39,8 +39,8 @@ def process_followup(monkeypatch, text, handler):
     monkeypatch.setattr("routing.main.classify_knowledge", forbidden)
     monkeypatch.setattr("routing.main.predict_operation", forbidden)
     monkeypatch.setattr("agent.retrieval.matching_answer_topic", forbidden)
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         response = service.post("/v1/process", json={
             "request_id": "followup", "conversation_id": "c", "trace_id": "followup",
@@ -88,7 +88,7 @@ def test_short_reply_is_classified_by_model_then_answered_and_verified(monkeypat
 ])
 def test_safety_gate_block_never_calls_model_or_router(monkeypatch, text, reason):
     def handler(request):
-        pytest.fail("Safety Gate must block DeepSeek calls")
+        pytest.fail("Safety Gate must block LLM calls")
 
     result = process_followup(monkeypatch, text, handler)
     assert result.safety_flags == [reason]
@@ -145,8 +145,8 @@ def test_deposit_amount_reaches_generation_and_validator(monkeypatch):
                                "reason": "Сумма известна, нужен срок", "passage_ids": []})
         return completion({"response_type": "clarification", "answer": "На какой срок вы хотите разместить средства?", "passage_ids": []})
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         result = AgentResponse.model_validate(service.post("/v1/process", json={
             "request_id": "deposit", "conversation_id": "deposit", "trace_id": "deposit", "idempotency_key": "deposit",

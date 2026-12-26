@@ -16,7 +16,7 @@ from routing.service import app as routing_app
 @pytest.fixture(scope="module")
 def agent():
     with pytest.MonkeyPatch.context() as env:
-        env.delenv("DEEPSEEK_API_KEY", raising=False)
+        env.delenv("LLM_API_KEY", raising=False)
         env.setenv("ROUTING_URL", "http://routing")
         with TestClient(routing_app) as routing:
             def forward_route(request: httpx.Request) -> httpx.Response:
@@ -48,7 +48,7 @@ def payload(text: str, segment: str | None = None, request_id: str = "R-17") -> 
     httpx.Response(200, json={"first_queue": "L1"}),
 ])
 def test_routing_failure_cannot_auto_resolve(monkeypatch, routing_response):
-    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
     monkeypatch.setenv("ROUTING_URL", "http://routing")
     monkeypatch.setattr("agent.app.RoutingClient",
                         lambda url: RoutingClient(url, transport=httpx.MockTransport(lambda _: routing_response)))

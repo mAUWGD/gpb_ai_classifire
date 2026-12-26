@@ -71,7 +71,7 @@ if __name__ == "__main__":
     rows = [json.loads(line) for line in args.dataset.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     if len({r["request_id"] for r in rows}) != len(rows):
         raise ValueError("Duplicate request_id")
-    app.state.deepseek = None
+    app.state.llm = None
     app.state.routing = None
     load_routing_models()
     profiles = {}

@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.deepseek import ComposedAnswer
+from agent.llm import ComposedAnswer
 from agent.ensemble import generate_reviewed
 from agent.supervisor import TaskResult
 from agent.validators import clarification_supported

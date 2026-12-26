@@ -7,7 +7,7 @@ import logging
 
 from fastapi import FastAPI, Header, HTTPException
 
-from agent.deepseek import DeepSeekGateway
+from agent.llm import LLMGateway
 from agent.entities import extract_entities
 from agent.generation import (
     answer_faq, draft_for_operator, faq_evidence,
@@ -64,8 +64,8 @@ async def lifespan(service: FastAPI):
     if not routing_url:
         load_routing_models()
     load_knowledge_index()
-    gateway = DeepSeekGateway.from_env()
-    service.state.deepseek = gateway
+    gateway = LLMGateway.from_env()
+    service.state.llm = gateway
     routing = RoutingClient(routing_url) if routing_url else None
     service.state.routing = routing
     if gateway is not None and routing is not None:
@@ -108,7 +108,7 @@ def process(body: AgentRequest, idempotency_key: str | None = Header(default=Non
     if body.idempotency_key != body.request_id or (idempotency_key is not None and idempotency_key != body.idempotency_key):
         raise HTTPException(status_code=400, detail="Idempotency key must match request_id")
 
-    gateway = getattr(app.state, "deepseek", None)
+    gateway = getattr(app.state, "llm", None)
     routing = getattr(app.state, "routing", None)
     def embed(texts):
         if routing is not None:

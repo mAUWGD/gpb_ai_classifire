@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from agent.calculator import ParameterError
-from agent.deepseek import DeepSeekGateway
+from agent.llm import LLMGateway
 from agent.dialogue import parse_dialogue_plan, semantic_calculation_plan
 from agent.evidence import source_text
 from agent.retrieval import Passage
@@ -68,7 +68,7 @@ def test_semantic_plan_preserves_client_parameters_and_executes_tool(monkeypatch
              "first_queue": "L1", "reason": "standard_first_line_service", "requires_hitl_review": False,
              "requires_human_confirmation": False, "safety": {"is_blocked": False, "language": "ru"}}
     monkeypatch.setattr(Supervisor, "_passages", lambda *a, **k: [passage])
-    gateway = DeepSeekGateway("mock-key", "mock-model", transport=httpx.MockTransport(handler))
+    gateway = LLMGateway("mock-key", "mock-model", base_url="https://llm.example", transport=httpx.MockTransport(handler))
     try:
         response = Supervisor(gateway, lambda _: route).process(body, Versions(model="m", prompt="p", taxonomy="t"), None)
     finally:

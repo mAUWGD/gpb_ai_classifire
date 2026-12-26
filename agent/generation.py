@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 
-from agent.deepseek import DeepSeekGateway
+from agent.llm import LLMGateway
 from agent.public_guides import guide_for, has_only_guide_context
 from agent.retrieval import Hit, Passage, needs_nonpublic_information, outside_public_faq
 from app.pipeline.contract import AgentRequest, Reply, Usage
@@ -59,7 +59,7 @@ def faq_evidence(question: str, hits: list[Hit], subcategory: str) -> list[Hit]:
 
 
 def answer_faq(
-    question: str, evidence: list[Hit], gateway: DeepSeekGateway | None = None, *, context: AgentRequest | None = None,
+    question: str, evidence: list[Hit], gateway: LLMGateway | None = None, *, context: AgentRequest | None = None,
 ) -> tuple[Reply | None, Usage]:
     guide = evidence[0].passage.guide if evidence else None
     if gateway is not None and not (guide in _STRUCTURED_GUIDES and len(evidence) == 1):
@@ -75,7 +75,7 @@ def answer_faq(
 
 
 def check_grounded_reply(
-    question: str, hits: list[Hit], subcategory: str, gateway: DeepSeekGateway | None = None,
+    question: str, hits: list[Hit], subcategory: str, gateway: LLMGateway | None = None,
 ) -> tuple[Reply | None, Usage]:
     return answer_faq(question, faq_evidence(question, hits, subcategory), gateway)
 
@@ -88,7 +88,7 @@ def eligible_public_question(question: str, topic: str | None, *, first_line: bo
 
 
 def answer_from_public_knowledge(
-    question: str, passages: list[Passage], gateway: DeepSeekGateway, *, context: AgentRequest | None = None,
+    question: str, passages: list[Passage], gateway: LLMGateway, *, context: AgentRequest | None = None,
 ) -> tuple[Reply | None, Usage]:
     draft, usage = gateway.compose(question, [passage.text for passage in passages], context=context)
     if draft is None:

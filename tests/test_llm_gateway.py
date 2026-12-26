@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from agent.app import app
 from agent.evidence import source_text
-from agent.deepseek import ComposedAnswer, DeepSeekGateway
+from agent.llm import ComposedAnswer, LLMGateway
 from app.pipeline.contract import AgentResponse
 from app.pipeline.policy import decide
 
@@ -46,9 +46,9 @@ def review(data, ids, *, reject=False, classified_type="final_answer"):
 def test_gateway_reads_answer_with_approved_passage_ids(content, finish, selected):
     def handle(request):
         body = json.loads(request.content)
-        assert str(request.url) == "https://api.deepseek.com/chat/completions"
+        assert str(request.url) == "https://llm.example/chat/completions"
         assert request.headers["Authorization"] == "Bearer test-key"
-        assert body["model"] == "deepseek-flash"
+        assert body["model"] == "test-model"
         assert body["response_format"] == {"type": "json_object"}
         assert body["thinking"] == {"type": "disabled"}
         assert json.loads(body["messages"][1]["content"]) == {
@@ -57,7 +57,7 @@ def test_gateway_reads_answer_with_approved_passage_ids(content, finish, selecte
         }
         return completion(content, finish)
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
     try:
         answer, usage = gateway.compose(
             "Где выписка по счёту 1234? Как работает 3-D Secure? Адрес user@example.com.",
@@ -84,8 +84,8 @@ def test_redacted_declarative_request_can_use_public_search(monkeypatch):
         index = next(p["id"] for p in payload["passages"] if "Сформировать или скачать" in p["text"])
         return completion(json.dumps({"response_type": "final_answer", "answer": "Скачать документ напрямую на сайте нельзя.", "passage_ids": [index]}))
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         body = dict(request_id="r", conversation_id="c", trace_id="r", idempotency_key="r", channel="web_chat",
                     text="Нужна выписка по счёту. Телефон +7 999 123 45 67",
@@ -107,7 +107,7 @@ def test_gateway_retries_once_within_original_window():
             raise httpx.ReadTimeout("transient", request=request)
         return completion('{"answer": "Справка", "passage_ids": [0]}')
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
     try:
         assert gateway.compose("Где выписка?", ["Справка"])[0].text == "Справка"
         assert len(timeouts) == 2 and max(timeouts) <= 10
@@ -119,7 +119,7 @@ def test_gateway_network_timeout_fails_closed():
     def timeout(request):
         raise httpx.ReadTimeout("mock timeout", request=request)
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(timeout))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(timeout))
     try:
         assert gateway.compose("Где выписка?", ["Утверждённый текст"])[0] is None
     finally:
@@ -144,7 +144,7 @@ def test_gateway_requires_an_explicit_verdict_on_the_exact_draft(verdict, expect
         return completion(verdict)
 
     transport = httpx.MockTransport(handle)
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=transport)
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=transport)
     try:
         verified, usage = gateway.verify(
             "Где посмотреть выписку?", "Откройте раздел «Счета».", ["Раздел приложения «Счета»"],
@@ -163,16 +163,16 @@ def test_gateway_does_not_wait_indefinitely_for_keepalive(monkeypatch):
             pytest.fail("The response stream was not stopped at the deadline")
 
     times = iter((0.0, 3.0, 10.1))
-    monkeypatch.setattr("agent.deepseek.monotonic", lambda: next(times))
+    monkeypatch.setattr("agent.llm.monotonic", lambda: next(times))
     transport = httpx.MockTransport(lambda request: httpx.Response(200, stream=KeepAlive()))
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=transport)
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=transport)
     try:
         assert gateway.compose("Где выписка?", ["Утверждённый текст"])[0] is None
     finally:
         gateway.close()
 
 
-def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
+def test_agent_uses_llm_for_grounded_faq_only(monkeypatch):
     sent = []
     rephrased = "За выпиской обратитесь через «Главная» → «Чат поддержки». Скачать её непосредственно на демосайте нельзя."
 
@@ -189,8 +189,8 @@ def test_agent_uses_deepseek_for_grounded_faq_only(monkeypatch):
             assert len(data["drafts"]) == 3
         return completion(json.dumps({"response_type": "final_answer", "answer": rephrased, "passage_ids": [0]}))
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
 
     def process(service, message, rid, **context):
         response = service.post("/v1/process", json={
@@ -268,8 +268,8 @@ def test_public_retrieval_handles_new_topics_without_faq_rules(monkeypatch):
         selected_texts[:] = [p["text"] for p in matches]
         return completion(json.dumps({"response_type": "final_answer", "answer": draft, "passage_ids": [p["id"] for p in matches]}))
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
 
     def process(service, message, rid, **context):
         response = service.post("/v1/process", json={
@@ -315,8 +315,8 @@ def test_transfer_limit_menu_uses_transfer_guidance_for_both_clauses(monkeypatch
             return review(body, [0])
         return completion(json.dumps({"response_type": "final_answer", "answer": answer_text, "passage_ids": [0]}))
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         response = service.post("/v1/process", json={
             "request_id": "transfer-menu", "trace_id": "transfer-menu", "conversation_id": "c-test",
@@ -343,8 +343,8 @@ def test_validator_handoff_preserves_exact_summary(monkeypatch, route, branch):
         calls.append("summary" if "drafts" in data else "draft")
         return completion(json.dumps({"answer": summary, "response_type": "clarification", "passage_ids": []}))
 
-    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test", "flash", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         answer = AgentResponse.model_validate(service.post("/v1/process", json={
             "request_id": "handoff", "trace_id": "handoff", "conversation_id": "handoff",
@@ -357,7 +357,7 @@ def test_validator_handoff_preserves_exact_summary(monkeypatch, route, branch):
     assert calls == ["draft"] * 3 + ["summary", "audit"]
 
 
-def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(monkeypatch):
+def test_llm_generates_clarification_and_sees_full_history_on_next_turn(monkeypatch):
     clarification = "Вы хотите посмотреть остаток по карте или сумма отображается неверно?"
     history = [{"author": "client", "text": "Вопрос о выписке по счёту."}]
     history += [{"author": "agent", "text": "Чем могу помочь?"}] * 10
@@ -388,8 +388,8 @@ def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(mon
             return review(data, [0])
         return completion('{"response_type":"final_answer","answer": "Обратитесь через «Главная» → «Чат поддержки», на сайте скачать выписку нельзя.", "passage_ids": [0]}')
 
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
 
     def process(service, message, rid, chat_history):
         response = service.post("/v1/process", json={
@@ -423,8 +423,8 @@ def test_deepseek_generates_clarification_and_sees_full_history_on_next_turn(mon
     '{"answer": "unexpected"}',
 ])
 def test_invalid_or_unnecessary_clarification_is_not_sent(monkeypatch, content):
-    gateway = DeepSeekGateway("test-key", "deepseek-flash", transport=httpx.MockTransport(lambda _: completion(content)))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test-key", "test-model", base_url="https://llm.example", transport=httpx.MockTransport(lambda _: completion(content)))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     with TestClient(app) as service:
         response = service.post("/v1/process", json={
             "request_id": "clarify-invalid", "trace_id": "clarify-invalid", "conversation_id": "c-test",
@@ -491,8 +491,8 @@ def test_tool_call_and_summary_validation(monkeypatch, fault):
         barrier.wait()
         return completion(json.dumps({"answer": "Черновик расчёта.", "passage_ids": [0]}))
 
-    gateway = DeepSeekGateway("test", "flash", transport=httpx.MockTransport(handle))
-    monkeypatch.setattr(DeepSeekGateway, "from_env", classmethod(lambda cls: gateway))
+    gateway = LLMGateway("test", "flash", base_url="https://llm.example", transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(LLMGateway, "from_env", classmethod(lambda cls: gateway))
     monkeypatch.setenv("AGENT_MAX_REVISIONS", "0")
     with TestClient(app) as service:
         response = service.post("/v1/process", json={
@@ -511,3 +511,17 @@ def test_tool_call_and_summary_validation(monkeypatch, fault):
     else:
         assert result.reply.text == summary
         assert decide(result, None, None, False).branch == "auto"
+
+
+def test_gateway_reads_llm_configuration(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_REASONING_MODEL", "reasoning-model")
+    gateway = LLMGateway.from_env()
+    try:
+        assert gateway.model == "test-model"
+        assert gateway.reasoning_model == "reasoning-model"
+        assert str(gateway._client.base_url) == "https://llm.example/v1/"
+    finally:
+        gateway.close()
