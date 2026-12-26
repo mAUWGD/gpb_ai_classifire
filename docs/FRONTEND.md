@@ -4,7 +4,7 @@
 
 ## 1. Быстрый старт
 
-- Запуск: `python scripts/setup_local_auth.py`, затем `docker compose up --build`. Фронтенд и клиентский API доступны через `https://localhost:5173`, Swagger API на `http://localhost:8000/docs`.
+- Запуск из корня: `python scripts/setup_local_auth.py`, затем `docker compose up -d --build` для бэкенда и кабинета оператора, `docker compose -f demo-site/docker-compose.yml up -d --build` для клиента. Клиентский сайт доступен через `https://localhost:5173`, Swagger API на `http://localhost:8000/docs`.
 - Тестовые клиенты: `GET /v1/demo/clients` (в демо-режиме). Известные: `CLI-237683` (premium), `CLI-000001` (mass), `CLI-000002` (private).
 - Токены для разработки: оператор `dev-operator`, старший оператор `dev-lead`, демо `dev-demo`. Админ создаётся бутстрап-токеном (раздел 8).
 - Регистрация через `POST /v1/auth/register` с JSON `{"name":"Имя Фамилия","email":"client@example.test","password":"…"}`. Минимальная длина пароля — 12 символов. При успехе ответ `201` содержит `client_id`, `name`, `email`, `created_at`; повторный email даёт `409`.

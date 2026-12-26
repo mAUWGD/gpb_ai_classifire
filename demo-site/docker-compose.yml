@@ -1,0 +1,20 @@
+name: gpb-demo-site
+services:
+  demo-site:
+    build: .
+    ports: ["127.0.0.1:${DEMO_SITE_PORT:-5173}:443"]
+    environment:
+      BACKEND_URL: ${DEMO_BACKEND_URL:-http://host.docker.internal:8000}
+      OPERATOR_UI_URL: ${OPERATOR_UI_URL:-https://localhost:5174/operator}
+    volumes:
+      - type: bind
+        source: ${DEMO_TLS_DIR:-../.local-auth/tls}
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 10

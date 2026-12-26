@@ -1,0 +1,7 @@
+name: gpb-checklist-demo-site
+services:
+  demo-site:
+    ports: !override ["127.0.0.1:15173:443"]
+    environment:
+      BACKEND_URL: http://host.docker.internal:18080
+      OPERATOR_UI_URL: https://localhost:15174/operator

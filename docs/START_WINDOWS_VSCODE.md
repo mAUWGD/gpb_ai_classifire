@@ -38,6 +38,7 @@ openssl version
 ```powershell
 py -3 scripts/setup_local_auth.py
 docker compose up -d --build --wait
+docker compose -f demo-site/docker-compose.yml up -d --build --wait
 docker compose ps
 ```
 
@@ -84,7 +85,7 @@ Invoke-RestMethod http://127.0.0.1:8000/ready
 Для этого режима нужен Node.js 22, как в Dockerfile фронтенда. Сертификат создайте по шагу 2. В первом терминале VS Code выполните:
 
 ```powershell
-docker compose stop demo-site
+docker compose -f demo-site/docker-compose.yml stop
 docker compose up -d --build --wait api worker
 ```
 
@@ -96,7 +97,7 @@ npm.cmd ci
 npm.cmd run dev -- --host 127.0.0.1 --strictPort
 ```
 
-Откройте `https://127.0.0.1:5173` или адрес, показанный Vite. Запросы `/v1/` Vite проксирует в API на `127.0.0.1:8000`. Для разработки кабинета оператора остановите сервис `operator-ui` и запустите Vite из папки `operator-ui` на порту 5174. Чтобы вернуться к контейнерному запуску, остановите Vite через **Ctrl+C** и выполните из корня проекта `docker compose up -d --build --wait demo-site operator-ui`.
+Откройте `https://127.0.0.1:5173` или адрес, показанный Vite. Запросы `/v1/` Vite проксирует в API на `127.0.0.1:8000`. Для разработки кабинета оператора выполните `docker compose stop operator-ui` и запустите Vite из папки `operator-ui` на порту 5174. Чтобы вернуться к контейнерному запуску, остановите Vite через **Ctrl+C** и выполните из корня проекта команду запуска нужного интерфейса из раздела «Первый запуск».
 
 ### Только тесты бэкенда
 
@@ -106,8 +107,10 @@ npm.cmd run dev -- --host 127.0.0.1 --strictPort
 
 ```powershell
 docker compose ps -a
-docker compose logs --tail 80 api worker routing agent demo-site operator-ui
+docker compose logs --tail 80 api worker routing agent operator-ui
+docker compose -f demo-site/docker-compose.yml logs --tail 80
 docker compose stop
+docker compose -f demo-site/docker-compose.yml stop
 ```
 
 `docker compose stop` оставляет контейнеры и данные. Чтобы их возобновить, выполните `docker compose up -d --wait`. После изменений кода используйте `docker compose up -d --build --wait`.

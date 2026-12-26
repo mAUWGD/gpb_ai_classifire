@@ -151,28 +151,5 @@ services:
       interval: 3s
       timeout: 3s
       retries: 10
-
-  demo-site:
-    build: ./demo-site
-    ports: ["127.0.0.1:5173:443"]
-    environment:
-      BACKEND_URL: ${DEMO_BACKEND_URL:-http://api:8000}
-      OPERATOR_UI_URL: ${OPERATOR_UI_URL:-https://localhost:5174/operator}
-    volumes:
-      - type: bind
-        source: ./.local-auth/tls
-        target: /etc/nginx/tls
-        read_only: true
-        bind:
-          create_host_path: false
-    depends_on:
-      api:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1/health"]
-      interval: 3s
-      timeout: 3s
-      retries: 10
-
 volumes:
   postgres_data:

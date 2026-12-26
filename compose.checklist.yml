@@ -5,14 +5,10 @@ services:
       DEMO_MODE: "1"
       DEMO_TRUST_CLIENT_HEADER: "1"
       CRM_ADMIN_ENABLED: "1"
+  agent:
+    environment:
+      DEEPSEEK_API_KEY: ""
   operator-ui:
     ports: !override ["127.0.0.1:15174:443"]
     environment:
       DEMO_SITE_URL: https://localhost:15173/
-  demo-site:
-    ports: !override ["127.0.0.1:15173:443"]
-    environment:
-      OPERATOR_UI_URL: https://localhost:15174/operator
-  agent:
-    environment:
-      DEEPSEEK_API_KEY: ""
