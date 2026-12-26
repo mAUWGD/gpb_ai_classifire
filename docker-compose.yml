@@ -130,8 +130,8 @@ services:
         condition: service_healthy
       crm:
         condition: service_healthy
-  frontend:
-    build: ./frontend
+  operator-ui:
+    build: ./operator-ui
     ports: ["127.0.0.1:5174:443"]
     environment:
       BACKEND_URL: ${OPERATOR_BACKEND_URL:-http://api:8000}

@@ -5,7 +5,7 @@ services:
       DEMO_MODE: "1"
       DEMO_TRUST_CLIENT_HEADER: "1"
       CRM_ADMIN_ENABLED: "1"
-  frontend:
+  operator-ui:
     ports: !override ["127.0.0.1:15174:443"]
     environment:
       DEMO_SITE_URL: https://localhost:15173/

@@ -96,7 +96,7 @@ npm.cmd ci
 npm.cmd run dev -- --host 127.0.0.1 --strictPort
 ```
 
-Откройте `https://127.0.0.1:5173` или адрес, показанный Vite. Запросы `/v1/` Vite проксирует в API на `127.0.0.1:8000`. Для разработки кабинета оператора остановите сервис `frontend` и запустите Vite из папки `frontend` на порту 5174. Чтобы вернуться к контейнерному запуску, остановите Vite через **Ctrl+C** и выполните из корня проекта `docker compose up -d --build --wait demo-site frontend`.
+Откройте `https://127.0.0.1:5173` или адрес, показанный Vite. Запросы `/v1/` Vite проксирует в API на `127.0.0.1:8000`. Для разработки кабинета оператора остановите сервис `operator-ui` и запустите Vite из папки `operator-ui` на порту 5174. Чтобы вернуться к контейнерному запуску, остановите Vite через **Ctrl+C** и выполните из корня проекта `docker compose up -d --build --wait demo-site operator-ui`.
 
 ### Только тесты бэкенда
 
@@ -106,7 +106,7 @@ npm.cmd run dev -- --host 127.0.0.1 --strictPort
 
 ```powershell
 docker compose ps -a
-docker compose logs --tail 80 api worker routing agent demo-site frontend
+docker compose logs --tail 80 api worker routing agent demo-site operator-ui
 docker compose stop
 ```
 
