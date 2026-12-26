@@ -3,9 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import re
 
-from agent.calculator import Calculation, money
+from agent.calculator import Calculation, ParameterGate, money
 from agent.calculation_plan import CalculationPlan
 from agent.evidence import document, metadata, source_text
+from routing.knowledge_taxonomy import TOPICS_BY_ID
 from routing.knowledge_documents import load_knowledge
 from datetime import date
 from app.pipeline.contract import ValidationIssue, ValidationResult
@@ -197,6 +198,37 @@ def is_pure_clarification(text):
     return requested
 
 
+def delegates_unresolved_request(text, question):
+    """Recognize a knowledge gap followed by a referral disguised as a final answer."""
+    if re.search(r"(?:как|куда|где)\s+(?:мне\s+)?(?:обратиться|написать|связаться)", question, re.I):
+        return False
+    gap = re.search(r"не (?:описан|указан|подтвержд|могу подтвердить)|подтвержд[её]н только|нет (?:сведений|информации)", text, re.I)
+    referral = re.search(r"(?:напишите|обратитесь|свяжитесь|сообщите)[^.!?]{0,80}(?:поддержк|специалист|оператор|в чат)", text, re.I)
+    return bool(gap and referral)
+
+
+def clarification_supported(plan, passages):
+    if not isinstance(plan, dict) or not all(
+        isinstance(plan.get(key), str) and plan[key].strip() for key in ("missing_fact", "next_step")
+    ):
+        return False
+    basis = plan.get("basis")
+    if not isinstance(basis, dict):
+        return False
+    if basis.get("kind") == "topic_choice":
+        topics = basis.get("topics")
+        return (isinstance(topics, list) and all(isinstance(t, str) and t in TOPICS_BY_ID for t in topics)
+                and len(set(topics)) >= 2)
+    if basis.get("kind") == "calculator":
+        tool, arg = basis.get("tool"), basis.get("argument")
+        return isinstance(tool, str) and isinstance(arg, str) and arg in ParameterGate.REQUIRED.get(tool, ())
+    if basis.get("kind") == "passage":
+        index, quote = basis.get("id"), basis.get("quote")
+        return (type(index) is int and 0 <= index < len(passages) and isinstance(quote, str)
+                and bool(quote.strip()) and quote.strip().casefold() in passages[index].text.casefold())
+    return False
+
+
 def route_review(audit, text, passages, calculations, *, missing=(), question="", require_context=False):
     """Evaluate the validator's whole-answer route and apply independent local checks."""
     if not isinstance(audit, dict) or not isinstance(audit.get("route"), str):
@@ -208,7 +240,7 @@ def route_review(audit, text, passages, calculations, *, missing=(), question=""
         return None
     route = declared
     grounding_status = audit.get("grounding_status")
-    if route == "L1" and grounding_status not in ("supported", "clarification_only", "insufficient"):
+    if route == "L1" and grounding_status not in ("supported", "clarification_only", "calculation_only", "insufficient"):
         return None
     context_status = audit.get("context_status")
     if route == "L1" and require_context and context_status not in ("consistent", "conflict"):
@@ -239,19 +271,39 @@ def route_review(audit, text, passages, calculations, *, missing=(), question=""
                                  for source in (passages[i].source, *passages[i].related_sources)))
     checks = {check.validator: check for check in basic_checks(text, sources)}
     if route == "L1":
+        if delegates_unresolved_request(text, question):
+            checks["completeness"] = verdict("completeness", "Ответ передаёт нерешённый вопрос поддержке; требуется оператор")
+        elif audit.get("blocker") in ("bank_knowledge", "human_access"):
+            checks["completeness"] = verdict("completeness", reason)
+        elif audit.get("blocker") == "repairable":
+            checks["completeness"] = verdict("completeness", reason)
         if context_status == "conflict":
             checks["context"] = verdict("context", "Параметры или цель расходятся с исходным диалогом: " + reason)
-        if grounding_status == "clarification_only":
+        if grounding_status == "calculation_only":
+            client_scenario = calculations and all(
+                not plan.references and plan.sources.keys() == plan.parameters.keys()
+                and all(refs and all(re.fullmatch(r"client_input(?::[0-9]+)?|scenario_assumption", ref)
+                                     for ref in refs) for refs in plan.sources.values())
+                for plan, _ in calculations
+            )
+            if classified == "final_answer" and client_scenario and not ids:
+                checks["grounding"] = verdict("grounding")
+            else:
+                checks["grounding"] = verdict("grounding", "Для расчёта нужны проверенные вводные либо источник банковских условий")
+        elif grounding_status == "clarification_only":
             if classified == "clarification" and is_pure_clarification(text):
                 if not sources:
                     checks["grounding"] = verdict("grounding", applicable=False)
             else:
                 checks["grounding"] = verdict("grounding", "Саммэри содержит рекомендации или утверждения, требующие источников")
+        elif grounding_status == "supported" and any(
+                ref not in sources for plan, _ in calculations for ref in plan.references):
+            checks["grounding"] = verdict("grounding", "Не указан источник банковского условия расчёта")
         elif grounding_status == "insufficient":
             checks["grounding"] = verdict("grounding", "Не все существенные утверждения подтверждены: " + reason)
     if missing and classified == "final_answer":
         checks["completeness"] = verdict("completeness", "Запросите недостающие параметры")
-    if (route == "L1" and classified == "final_answer" and not load_knowledge().effective
+    if (route == "L1" and classified == "final_answer" and grounding_status != "calculation_only" and not load_knowledge().effective
             and re.search(r"ставк\w*|тариф\w*|комисси\w*|лимит\w*", question, re.I)
             and _numbers(text)):
         checks["context"] = verdict("context", "Дата действия тарифов в DOCX не подтверждена")
@@ -272,4 +324,7 @@ def route_review(audit, text, passages, calculations, *, missing=(), question=""
     if route == "L1" and any(v.status == "fail" for v in checks.values()):
         route = "HITL" if checks["policy"].status == "fail" else "L2"
         reason = "; ".join(i.reason for v in checks.values() for i in v.issues)
+    if (route == "L1" and classified == "clarification" and
+            (audit.get("blocker") != "client_input" or not clarification_supported(audit.get("clarification_plan"), passages))):
+        return None  # Retry the audit once before handing off an unverified question.
     return route, declared, classified, reason, list(checks.values()), sources

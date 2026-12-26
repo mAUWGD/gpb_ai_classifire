@@ -74,6 +74,8 @@ class TaskResult:
     response_type: str | None = None
     validator_route: str | None = None
     classified_type: str | None = None
+    clarification_plan: dict | None = None
+    blocker: str | None = None
     validator_reason: str | None = None
     review_queue: str | None = None
     operator_draft: Reply | None = None
@@ -485,7 +487,9 @@ class Supervisor:
         if candidate and result.clarification and body.history and body.history[-1].author == "agent":
             if body.history[-1].text.strip().casefold() == result.clarification.casefold():
                 human = True
-        if candidate and not candidate.sources and not result.clarification:
+        calculator_reply = bool(candidate and not candidate.sources and calculations and candidate.grounding == 1
+                                and result.classified_type == "final_answer")
+        if candidate and not candidate.sources and not result.clarification and not calculator_reply:
             human = True
         clarification = result.clarification if not human else None
         reply = candidate if not human and not clarification else None
@@ -501,7 +505,7 @@ class Supervisor:
         trace = SupervisorTrace(status=status, strategy=strategy, intents=intents, attempts=result.attempts,
             response_type=result.response_type,
             validator_route=result.validator_route, classified_type=result.classified_type,
-            validator_reason=result.validator_reason,
+            validator_reason=result.validator_reason, clarification_plan=result.clarification_plan, blocker=result.blocker,
             validations=result.validations, claims=result.claims, calculations=[asdict(c) for _, c in calculations],
             models=result.models, revisions=result.revisions,
             plan=[{"topic": t.topic, "tool": "calculator" if t.tool else "rag", "text": t.text,
@@ -521,7 +525,7 @@ class Supervisor:
             needs_clarification=bool(clarification), clarify_question=clarification,
             usage=total_usage(self.planning_usage + result.usages), versions=versions, supervisor=trace,
             routing=RoutingAdvice(first_queue=queue, reason=reason, requires_hitl_review=review,
-                answer_origin="public_knowledge" if reply else None, verified_plan=bool(reply)))
+                answer_origin=("calculator" if calculator_reply else "public_knowledge") if reply else None, verified_plan=bool(reply)))
 
     def run(self, body, route, versions: Versions, *, force=False):
         if body.attachments_meta or not allowed(route):

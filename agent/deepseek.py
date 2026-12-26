@@ -631,19 +631,42 @@ class DeepSeekGateway:
             "Ответ, который требует проверить фактическое списание по конкретному договору, "
             "при отсутствии таких данных — L2. Сообщение о несанкционированном списании — HITL. "
             "Для L1 с grounding_status=supported верни непустой список ID реально подтверждающих "
-            "все существенные факты источников. Пустой список допускается только при clarification_only. "
+            "банковские условия, ставки банка, тарифы, лимиты и правила продукта. Если ответ содержит исключительно расчёт по вводным клиента или явно условному сценарию, проверь все числа по calculations и диалогу, верни grounding_status=calculation_only и passage_ids=[]. Для смешанного ответа используй supported с ID источников банковских условий. Результат вызова не подтверждает условия банка. "
             "Не переписывай текст ответа, не разбивай его на claims. "
+            "Сначала укажи blocker: none, client_input, repairable, bank_knowledge либо human_access. "
+            "Проверь, как разные ответы клиента изменят следующий шаг. Для L1 clarification обязательны "
+            "blocker=client_input и clarification_plan={missing_fact,next_step,basis}. В next_step укажи конкретные "
+            "ветви решения. Для basis выбери один объект: {kind:topic_choice,topics:[два разных ID тем]}, "
+            "{kind:calculator,tool:имя функции,argument:обязательный аргумент} либо "
+            "{kind:passage,id:индекс,quote:точная цитата, связывающая параметр с действием}. "
+            "Общий совет из базы не подтверждает зависимость от модели устройства. Если доступный способ уже "
+            "не помог и нет дальнейшей применимой инструкции, blocker=bank_knowledge, L2 без доработки; "
+            "признание отсутствия решения даже без вопроса не является готовым L1. Для проверки сотрудником "
+            "укажи human_access. Если весь следующий шаг — написать в поддержку или попросить оператора "
+            "проверить совместимость, это передача человеку, даже если канал связи подтверждён источником. "
+            "Исключение: клиент сам спрашивает, как связаться с поддержкой. "
+            "При оценке расчёта сверяй фактические calculations[].parameters и result; справочный перечень "
+            "аргументов инструмента не является вызовом. "
+            " Если данные есть в переписке, нужен другой поиск или вызов калькулятора, "
+            "укажи repairable, L2 и доработку с конкретным поручением. При отсутствии предпочтения сравни варианты. "
+            "Не одобряй результат вычисления без соответствующего вызова. Для остальных типов clarification_plan=null. "
             "Всегда укажи булево поле «на доработку». Если текст можно исправить имеющимися сведениями, "
             "удалить лишний совет, исправить сумму или задать полезное уточнение, верни route=L2, "
             "«на доработку»=true и в reason дай конкретное поручение генератору. "
             "Если нужен доступ сотрудника, индивидуальная проверка или обязательный HITL, верни соответствующий "
             "маршрут и false. Для принятого L1 также верни false. Оцени только текущий answer. "
             "Верни только JSON следующего формата: "
-            '{"route":"L1","на доработку":false,"classified_type":"clarification","grounding_status":"clarification_only","context_status":"consistent","reason":"Конкретная причина решения","passage_ids":[]}. '
+            '{"route":"L1","на доработку":false,"blocker":"none","clarification_plan":null,"classified_type":"final_answer","grounding_status":"supported","context_status":"consistent","reason":"Конкретная причина решения","passage_ids":[]}. '
             "route должен быть ровно L1, L2 или HITL; classified_type — clarification или final_answer. "
             "reason кратко объясняет решение по смыслу. Для передачи человеку оставь passage_ids только "
             "для подтверждённой части ответа. Исходный текст сохранит сервер."
         )
+        if inputs.get("response_type") == "clarification":
+            prompt += " Доступные ID тем: " + ", ".join(TOPICS_BY_ID)
+            prompt += ". Справочник обязательных аргументов (не факты диалога): " + json.dumps({
+                schema["function"]["name"]: schema["function"]["parameters"]["required"]
+                for schema in tool_schemas()
+            })
         return self._request_json(question, passages, prompt, context=context, answer=answer,
                                   extra={k: v for k, v in inputs.items() if k != "response_type"},
-                                  max_tokens=500, deadline=deadline)
+                                  max_tokens=850, deadline=deadline)

@@ -21,7 +21,7 @@ def test_revision_routing(route, flag, mixed, retries, expected):
         def generate(self, *args, inputs, feedback, **kwargs):
             if feedback:
                 assert inputs["previous_summary"]
-            answer = "Как часто планируете пополнять вклад?"
+            answer = "За какой срок хотите накопить?"
             if mixed and not feedback:
                 answer += " Проверьте сумму в калькуляторе."
             return ComposedAnswer(answer, (), "clarification"), Usage()
@@ -30,7 +30,10 @@ def test_revision_routing(route, flag, mixed, retries, expected):
             revised = "previous_summary" in inputs
             return {"route": "L1" if revised else route, "на доработку": False if revised else flag,
                     "classified_type": "clarification", "grounding_status": "clarification_only",
-                    "context_status": "consistent", "reason": "Уточнить периодичность", "passage_ids": []}, Usage()
+                    "blocker": "client_input", "clarification_plan": {
+                        "missing_fact": "Период", "next_step": "Рассчитать взнос за указанный горизонт",
+                        "basis": {"kind": "calculator", "tool": "calculate_monthly_contribution", "argument": "horizon_months"}},
+                    "context_status": "consistent", "reason": "Уточнить срок", "passage_ids": []}, Usage()
 
     supervisor = SimpleNamespace(gateway=Gateway(), deadline=monotonic() + 30, revision_limit=2)
     result = TaskResult()

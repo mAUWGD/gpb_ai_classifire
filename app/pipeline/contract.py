@@ -33,7 +33,7 @@ class RoutingAdvice(BaseModel):
     first_queue: Literal["L1", "L2", "HITL"]
     reason: str = Field(min_length=1, max_length=100, pattern=r"^[a-z][a-z0-9_]*$")
     requires_hitl_review: bool = False
-    answer_origin: Literal["public_knowledge"] | None = None
+    answer_origin: Literal["public_knowledge", "calculator"] | None = None
     verified_plan: bool = False
 
 
@@ -53,6 +53,8 @@ class SupervisorTrace(BaseModel):
     response_type: Literal["clarification", "final_answer"] | None = None
     classified_type: Literal["clarification", "final_answer"] | None = None
     validator_route: Literal["L1", "L2", "HITL"] | None = None
+    clarification_plan: dict | None = None
+    blocker: str | None = None
     validator_reason: str | None = None
     status: Literal["PASS", "REVISE", "CLARIFY", "NEED_HUMAN"]
     strategy: str

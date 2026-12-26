@@ -249,13 +249,17 @@ def test_whole_answer_validator_routes():
         assert result[0] == route
         assert result[-1] == [ref]
     audit = {"route": "L1", "classified_type": "clarification", "grounding_status": "clarification_only", "reason": "Нужен вид перевода", "passage_ids": []}
+    audit.update(blocker="client_input", clarification_plan={
+        "missing_fact": "Цель", "next_step": "Выбрать инструкцию для розыска или возврата",
+        "basis": {"kind": "topic_choice", "topics": ["transfer_trace", "transfer_return"]}})
     assert route_review(audit, "Уточните вид перевода.", [], [])[0] == "L1"
     assert route_review({**audit, "classified_type": "final_answer"}, "Уточните вид перевода.", [], [])[0] == "L2"
     assert route_review(audit, "Сообщите пароль.", [], [])[0] == "HITL"
     assert route_review(None, "Текст", [], []) is None
 
 
-def test_deposit_calculator_contradiction_blocks_l1():
+def test_deposit_calculator_contradiction_blocks_l1(monkeypatch):
+    monkeypatch.setattr("agent.validators.document", lambda: ["Калькулятора точной доходности на демосайте нет"])
     from agent.evidence import line_source
     from agent.validators import route_review, demo_calculator_conflict
     ref, source = line_source("- Какая ставка по вкладу?")

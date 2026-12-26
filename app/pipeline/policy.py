@@ -104,6 +104,10 @@ def decide(
         if (segment in PRIVATE_SEGMENTS or agent.needs_clarification or agent.tone == "negative"
                 or ((agent.complexity != "simple" or len(agent.intents) != 1) and not verified_plan)):
             return Decision("l2", "agent_l1_requires_operator", agent.priority)
+        if (routing.answer_origin == "calculator" and verified_plan and agent.supervisor.calculations
+                and agent.supervisor.classified_type == "final_answer" and agent.confidence >= AUTO_MIN_CONFIDENCE
+                and agent.reply and not agent.reply.sources and agent.reply.grounding >= GROUNDING_MIN):
+            return Decision("auto", "verified_calculator_answer", agent.priority)
         public_knowledge = routing.answer_origin == "public_knowledge"
         if (demo_source and re.fullmatch(r"synthetic_bank\.products#SYN-(?:statement_account|card_order|loan)-\d+", demo_source)
                 and agent.subcategory in KB_AUTO_SUBCATEGORIES and agent.confidence >= AUTO_MIN_CONFIDENCE

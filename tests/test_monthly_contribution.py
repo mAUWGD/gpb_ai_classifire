@@ -60,3 +60,27 @@ def test_missing_references_recovered_from_unique_typed_facts(mapping):
     assert plan.sources["contribution_timing"] == ["scenario_assumption"]
     with pytest.raises(ParameterError, match="annual_rate"):
         semantic_calculation_plan("calculate_monthly_contribution", {**args, "annual_rate": "15"}, facts, [])
+
+
+@pytest.mark.parametrize("status,bank_rate,has_call,answer,expected", [
+    ("calculation_only", False, True, "При условной ставке взнос 19 892,88 ₽.", "L1"),
+    ("calculation_only", False, True, "При условной ставке взнос 19 000 ₽.", "L2"),
+    ("calculation_only", True, True, "По тарифу банка взнос 19 892,88 ₽.", "L2"),
+    ("supported", False, True, "Банк гарантирует 12%. Взнос 19 892,88 ₽.", "L2"),
+    ("calculation_only", False, False, "При условной ставке взнос 19 892,88 ₽.", "L2"),
+])
+def test_calculation_grounding(status, bank_rate, has_call, answer, expected):
+    from agent.calculation_plan import CalculationPlan
+    from agent.validators import route_review
+
+    params = {"initial_balance": "100000", "target_amount": "1000000", "horizon_months": "36",
+              "annual_rate": "12", "contribution_timing": "end"}
+    refs = ("source/knowledge#L157-L161",) if bank_rate else ()
+    sources = {key: ["client_input:0"] for key in params}
+    if bank_rate:
+        sources["annual_rate"] = list(refs)
+    plan = CalculationPlan("calculate_monthly_contribution", params, sources, refs)
+    audit = {"route": "L1", "grounding_status": status, "classified_type": "final_answer",
+             "context_status": "consistent", "passage_ids": []}
+    calls = [(plan, plan.execute())] if has_call else []
+    assert route_review(audit, answer, [], calls, question="Каков взнос при условной ставке?")[0] == expected
